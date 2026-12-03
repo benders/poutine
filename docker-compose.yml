@@ -86,7 +86,7 @@ services:
   navidrome:
     # Exact release, bumped by Dependabot (.github/dependabot.yml, #293) — it rewrites the
     # default inside ${...:-}. NAVIDROME_IMAGE overrides it to trial another release (#283).
-    image: ${NAVIDROME_IMAGE:-deluan/navidrome:0.64.2}
+    image: ${NAVIDROME_IMAGE:-deluan/navidrome:0.65.0}
     environment:
       - ND_LOGLEVEL=info
       # Periodic quick scan (#296) — the only automatic change detection on
