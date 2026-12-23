@@ -41,9 +41,12 @@ if [[ "$PASSWORD" != "$PASSWORD2" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Hash + update inside the container
+# Encrypt + update inside the container. The password goes over stdin: as an
+# argument it would be readable in the process list. `printf` is a builtin.
 # ---------------------------------------------------------------------------
-RESULT=$(docker exec "$CONTAINER" node -e "
+RESULT=$(printf '%s' "$PASSWORD" | docker exec -i "$CONTAINER" node -e "
+const password = require('fs').readFileSync(0, 'utf8');
+if (!password) { console.log('NO_PASSWORD'); process.exit(0); }
 const { setPassword } = require('/app/hub/dist/auth/passwords.js');
 const { loadOrCreatePasswordKey } = require('/app/hub/dist/auth/password-crypto.js');
 const { execSync } = require('child_process');
@@ -71,10 +74,14 @@ if (!user) {
 // path resolution, so this is safe.
 const keyPath = process.env.POUTINE_PASSWORD_KEY_PATH || '/app/data/poutine_password_key';
 const key = loadOrCreatePasswordKey(keyPath);
-const enc = setPassword(process.argv[2], key);
-db.prepare('UPDATE users SET password_enc = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?').run(enc, process.argv[1]);
+const enc = setPassword(password, key);
+// Bump token_version so sessions minted under the old password are revoked
+// (#315). The column is absent on a hub that predates it.
+const hasTokenVersion = db.pragma('table_info(users)').some((c) => c.name === 'token_version');
+const bump = hasTokenVersion ? ', token_version = token_version + 1' : '';
+db.prepare('UPDATE users SET password_enc = ?' + bump + ', updated_at = CURRENT_TIMESTAMP WHERE username = ?').run(enc, process.argv[1]);
 console.log('OK');
-" -- "$USERNAME" "$PASSWORD")
+" -- "$USERNAME")
 
 case "$RESULT" in
   OK)
