@@ -29,7 +29,7 @@ Used for the admin API only. Signed with HS256 (pinned on verify). Secret: auto-
 | Access token  | 15 min   | `access_token`      | `/`                | `{ userId, sub: userId, type: "access", tv }`        |
 | Refresh token | 7 days   | `refresh_token`     | `/admin/refresh`   | `{ userId, sub: userId, type: "refresh", tv }`       |
 
-Lifetimes configurable via `JWT_ACCESS_EXPIRES_IN` / `JWT_REFRESH_EXPIRES_IN` env vars.
+Lifetimes configurable via `JWT_ACCESS_EXPIRES_IN` / `JWT_REFRESH_EXPIRES_IN` env vars. Each cookie's `maxAge` is derived from its token's `exp`.
 
 **Type check.** `verifyToken` accepts `type: "access"` only; `verifyRefreshToken` accepts `type: "refresh"` only (`hub/src/auth/jwt.ts`). A refresh token is good at `POST /admin/refresh` and nowhere else. A token with no `type` (minted before #315) is rejected — the SPA recovers through one silent refresh.
 
@@ -51,7 +51,7 @@ No query-string source: a JWT in a URL lands in access logs, history and Referer
 `POST /admin/login` with `{ username, password }`.
 
 1. Refuses with `429` + `Retry-After` if this (client address, username) is locked out — see "Failed-password throttle".
-2. Looks up user, verifies password by AES-decrypting `password_enc` and constant-time comparing. An unknown username decrypts a decoy, so it costs the same as a wrong password.
+2. Looks up user, verifies password by AES-decrypting `password_enc` and constant-time comparing. An unknown username decrypts a decoy (`app.decoyPasswordEnc`), so it costs the same as a wrong password. Subsonic `u+p` / `u+t+s` does the same.
 3. Creates access + refresh JWTs, sets both httpOnly cookies.
 4. Returns `{ user, accessToken, subsonicCredentials: { username, password } | null }`.
 
@@ -67,7 +67,7 @@ Rotation does not invalidate the *previous* refresh token on its own — there i
 
 ### Logout
 
-`POST /admin/logout` — bumps the caller's `token_version`, clears both cookies, returns 204. Revocation is per user, not per session: logging out on one device signs the user out everywhere. Without a valid access token there is nobody to revoke for; the cookies are still cleared. The SPA also clears `accessToken`, `subsonicUser`, and `subsonicPass` from `localStorage`.
+`POST /admin/logout` — bumps the caller's `token_version`, clears both cookies, returns 204. Revocation is per user, not per session: logging out on one device signs the user out everywhere. Without a valid access token there is nobody to revoke for: the cookies are cleared and the answer is still 204, but **other sessions stay valid**. The refresh cookie is no fallback — its path is `/admin/refresh`, so browsers never send it here. The SPA's `logout()` therefore calls `/admin/refresh` first; other clients should too. The SPA also clears `accessToken`, `subsonicUser`, and `subsonicPass` from `localStorage`.
 
 ### Password update
 

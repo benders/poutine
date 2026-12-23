@@ -126,12 +126,31 @@ export function parseTrustProxy(raw: string | undefined): boolean | string {
   return v;
 }
 
-/** `CORS_ALLOWED_ORIGINS` — comma-separated exact origins, e.g. `https://a.example`. */
+/**
+ * `CORS_ALLOWED_ORIGINS` — comma-separated exact origins, e.g.
+ * `https://a.example`. These get credentialed access, so wildcards, `null` and
+ * anything that is not a bare http(s) origin fail the boot instead of being
+ * passed to the CORS plugin (which turns a listed `*` into allow-any).
+ */
 export function parseOrigins(raw: string | undefined): string[] {
   return (raw ?? "")
     .split(",")
-    .map((o) => o.trim().replace(/\/+$/, ""))
-    .filter((o) => o.length > 0);
+    .map((o) => o.trim())
+    .filter((o) => o.length > 0)
+    .map((o) => {
+      const url = URL.canParse(o) ? new URL(o) : undefined;
+      if (
+        !url ||
+        o.includes("*") ||
+        !["http:", "https:"].includes(url.protocol) ||
+        url.href !== `${url.origin}/`
+      ) {
+        throw new Error(
+          `CORS_ALLOWED_ORIGINS: "${o}" is not an exact origin — use scheme://host[:port], no wildcard or path`,
+        );
+      }
+      return url.origin;
+    });
 }
 
 function requireInProd(name: string, value: string | undefined): string {

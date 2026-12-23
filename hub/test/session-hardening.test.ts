@@ -540,6 +540,43 @@ describe("config parsing (#315)", () => {
       "https://a.example",
       "https://b.example",
     ]);
+    expect(parseOrigins("https://A.example:443,http://b.example:8080")).toEqual([
+      "https://a.example",
+      "http://b.example:8080",
+    ]);
+  });
+
+  it.each([
+    "*",
+    "https://a.example,*",
+    "https://*.example",
+    "null",
+    "a.example",
+    "https://a.example/app",
+    "https://user@a.example",
+    "file:///tmp",
+  ])("parseOrigins refuses %s", (raw) => {
+    expect(() => parseOrigins(raw)).toThrow(/CORS_ALLOWED_ORIGINS/);
+  });
+});
+
+describe("cookie lifetime (#315)", () => {
+  it("follows the configured token lifetimes", async () => {
+    const app = await buildApp({
+      ...testConfig,
+      jwtAccessExpiresIn: "5m",
+      jwtRefreshExpiresIn: "30d",
+    });
+    try {
+      seedUsers(app);
+      const { res } = await login(app, ALICE);
+      const maxAge = (name: string) => res.cookies.find((c) => c.name === name)!.maxAge!;
+      // A second may tick over between minting and setting the cookie.
+      expect(Math.abs(maxAge("access_token") - 5 * 60)).toBeLessThanOrEqual(2);
+      expect(Math.abs(maxAge("refresh_token") - 30 * 86400)).toBeLessThanOrEqual(2);
+    } finally {
+      await app.close();
+    }
   });
 });
 

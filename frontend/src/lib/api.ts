@@ -137,6 +137,11 @@ export async function login(username: string, password: string) {
 }
 
 export async function logout() {
+  // Logout revokes the user's sessions only when it carries a valid access
+  // token, and answers 204 either way, so apiFetch's refresh-on-401 never
+  // fires. Renew first, or an idle tab signs out without revoking (#315).
+  // If the refresh fails, the current token may still be good: post anyway.
+  await attemptRefresh();
   await apiFetch("/admin/logout", { method: "POST" }).catch(() => undefined);
   clearTokens();
 }

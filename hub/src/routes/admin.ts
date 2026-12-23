@@ -169,10 +169,6 @@ export function otherAdminCount(request: FastifyRequest, excludeId: string): num
 // is hard-bound to path `/admin/refresh` for backward compatibility with
 // browser sessions that pre-date the namespace split (#226).
 export const authRoutes: FastifyPluginAsync = async (app) => {
-  // Decrypted for unknown usernames so "no such user" costs the same as
-  // "wrong password" (#315).
-  const decoyPasswordEnc = setPassword(crypto.randomUUID(), app.passwordKey);
-
   // POST /admin/login
   app.post<{ Body: { username?: string; password?: string } }>(
     "/login",
@@ -211,7 +207,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         | undefined;
 
       const valid = verifyPassword(
-        user?.password_enc || decoyPasswordEnc,
+        user?.password_enc || app.decoyPasswordEnc,
         password,
         app.passwordKey,
       );

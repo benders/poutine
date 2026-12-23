@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type Database from "better-sqlite3";
+import { decodeJwt } from "jose";
 import { createAccessToken, createRefreshToken } from "./jwt.js";
 
 /**
@@ -28,6 +29,12 @@ export function isSecureRequest(request: FastifyRequest): boolean {
   return first === "https";
 }
 
+/** Cookie lifetime matching the token's own `exp`, so the two cannot drift. */
+function secondsUntilExpiry(token: string): number {
+  const { exp = 0 } = decodeJwt(token);
+  return Math.max(0, exp - Math.floor(Date.now() / 1000));
+}
+
 /** Mint an access + refresh pair, set both cookies, return the access token. */
 export async function issueSession(
   request: FastifyRequest,
@@ -42,11 +49,15 @@ export async function issueSession(
     sameSite: "lax" as const,
     secure: isSecureRequest(request),
   };
-  reply.setCookie(ACCESS_COOKIE, accessToken, { ...base, path: "/", maxAge: 15 * 60 });
+  reply.setCookie(ACCESS_COOKIE, accessToken, {
+    ...base,
+    path: "/",
+    maxAge: secondsUntilExpiry(accessToken),
+  });
   reply.setCookie(REFRESH_COOKIE, refreshToken, {
     ...base,
     path: REFRESH_PATH,
-    maxAge: 7 * 24 * 60 * 60,
+    maxAge: secondsUntilExpiry(refreshToken),
   });
   return accessToken;
 }

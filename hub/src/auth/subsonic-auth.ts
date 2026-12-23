@@ -159,9 +159,14 @@ function lookupAndVerify(
     | { id: string; username: string; password_enc: string; is_admin: number }
     | undefined;
 
-  if (!user || !verifySubsonicCreds(creds, user?.password_enc ?? "", app.passwordKey)) {
-    return null;
-  }
+  // Verify before looking at `user`: an unknown name must cost a decrypt too,
+  // or response time reveals which usernames exist (#315).
+  const valid = verifySubsonicCreds(
+    creds,
+    user?.password_enc || app.decoyPasswordEnc,
+    app.passwordKey,
+  );
+  if (!user || !valid) return null;
   return { id: user.id, username: user.username, isAdmin: user.is_admin === 1 };
 }
 

@@ -82,6 +82,11 @@ declare module "fastify" {
   privateKey: KeyObject;
   publicKeySpec: string;
   passwordKey: Buffer;
+  /**
+   * Encrypted random password, checked when a username is unknown so that "no
+   * such user" costs the same as "wrong password" (#315). Never a match.
+   */
+  decoyPasswordEnc: string;
   /** Failed-password throttle shared by admin login and Subsonic auth (#315). */
   authThrottle: AuthThrottle;
   /**
@@ -334,6 +339,7 @@ export async function buildApp(
   // Password encryption key (AES-256-GCM, on disk beside the federation key)
   const passwordKey = loadOrCreatePasswordKey(config.poutinePasswordKeyPath);
   app.decorate("passwordKey", passwordKey);
+  app.decorate("decoyPasswordEnc", setPassword(crypto.randomUUID(), passwordKey));
   app.decorate("authThrottle", new AuthThrottle());
 
   // User-invitation signing key (#272), generated on first use in `settings`.
