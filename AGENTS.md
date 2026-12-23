@@ -24,6 +24,12 @@ Poutine: federated music player. Hub (Fastify + SQLite) bundles an internal Navi
 - **Mark the PR Ready for Review (`gh pr ready`) once you judge all the work is done.** Before you do, check that the local gate is green (`pnpm verify`, plus `pnpm test:federation` when required), that CI is green on the pushed head, that the docs are updated, and that no review feedback is left unaddressed. If work is still outstanding or blocked, leave the PR in Draft and say why in a PR comment. Merging is the user's call; never merge it yourself.
 - **No stacked PRs.** Work identified during review lands on the same feature branch.
 
+## Version bumps
+
+- **Always bump with `pnpm version <patch|minor|major>`.** Never edit version numbers by hand (including with `sed` or a script), and never create the release tag by hand.
+- Run it on an up-to-date, clean `main`; it refuses to run elsewhere. It syncs every version field, commits, and creates the `vX.Y.Z` tag. That commit is the one exception to the feature-branch rule above.
+- Procedure: `README.md` ("Cutting a release").
+
 ## Per-task checklist
 
 1. **Start every task by reading `docs/system-architecture.md` and skimming `docs/pitfalls.md`.** Both are short by design. No exceptions.
