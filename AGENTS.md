@@ -28,7 +28,7 @@ Poutine: federated music player. Hub (Fastify + SQLite) bundles an internal Navi
 
 - **Always bump with `pnpm version <patch|minor|major>`.** Never edit version numbers by hand (including with `sed` or a script), and never create the release tag by hand.
 - Run it on an up-to-date, clean `main`; it refuses to run elsewhere. It syncs every version field, commits, and creates the `vX.Y.Z` tag. That commit is the one exception to the feature-branch rule above.
-- Only bump when the user asks for it. Pushing the tag publishes a release, so that needs the user's explicit ask too. Procedure: `README.md` ("Cutting a release").
+- Procedure: `README.md` ("Cutting a release").
 
 ## Per-task checklist
 
