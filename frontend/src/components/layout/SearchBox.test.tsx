@@ -151,7 +151,50 @@ describe("SearchBox following the URL", () => {
   });
 });
 
+describe("SearchBox when the address changes before React renders", () => {
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("does not pull the user back from the page being opened", () => {
+    renderBox("/library/all");
+    type("kid");
+    window.history.replaceState(null, "", "/artists");
+    settle(1000);
+    expect(url()).toBe("/library/all");
+  });
+});
+
 describe("SearchBox keyboard", () => {
+  const Result = () => (
+    <a href="/x" data-search-result>
+      First
+    </a>
+  );
+
+  it("moves to the first result on ArrowDown", () => {
+    renderBox("/search?q=abc");
+    render(<Result />);
+    fireEvent.keyDown(box(), { key: "ArrowDown" });
+    expect(screen.getByText("First")).toHaveFocus();
+  });
+
+  it("searches instead of entering results of the previous query on ArrowDown", () => {
+    renderBox("/search?q=abc");
+    render(<Result />);
+    box().focus();
+    type("xyz");
+    fireEvent.keyDown(box(), { key: "ArrowDown" });
+    expect(url()).toBe("/search?q=xyz");
+    expect(box()).toHaveFocus();
+  });
+
+  it("does not enter results that are being replaced", () => {
+    renderBox("/search?q=abc");
+    render(<div aria-busy="true"><Result /></div>);
+    box().focus();
+    fireEvent.keyDown(box(), { key: "ArrowDown" });
+    expect(box()).toHaveFocus();
+  });
+
   it("focuses on / and selects the text", () => {
     renderBox("/search?q=abc");
     const notPrevented = fireEvent.keyDown(document.body, { key: "/" });

@@ -114,7 +114,7 @@ describe("search3 matching", () => {
     expect((await search("_")).artists).toEqual([]);
   });
 
-  it.each(["", '""'])("lists the whole library for the query %j", async (query) => {
+  it.each(["", '""', "*"])("lists the whole library for the query %j", async (query) => {
     const r = await search(query);
     expect(r.artists).toHaveLength(3);
     expect(r.albums).toEqual(["Abbey Road", "Kid A", "Louden Up Now"]);

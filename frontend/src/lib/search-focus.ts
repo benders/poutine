@@ -9,11 +9,10 @@ export function focusSearchBox(): void {
   document.querySelector<HTMLInputElement>(BOX)?.focus();
 }
 
-/** Returns false when there is no result to focus. */
-export function focusFirstResult(): boolean {
+/** No-op while the rows shown still belong to the previous query. */
+export function focusFirstResult(): void {
   const first = document.querySelector<HTMLElement>(RESULT);
-  first?.focus();
-  return !!first;
+  if (!first?.closest('[aria-busy="true"]')) first?.focus();
 }
 
 /** Move `delta` results from `from`; stepping above the first enters the box. */

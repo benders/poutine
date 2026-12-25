@@ -80,7 +80,7 @@ export function SearchPage() {
 }
 
 function Overview({ q }: { q: string }) {
-  const { data, error, isPlaceholderData } = useQuery({
+  const { data, error, isPlaceholderData, refetch } = useQuery({
     queryKey: ["search", q, "all"],
     // One more than shown, to know whether there is more to show.
     queryFn: () =>
@@ -95,7 +95,7 @@ function Overview({ q }: { q: string }) {
   });
 
   return (
-    <Results q={q} data={data} error={error} stale={isPlaceholderData}>
+    <Results q={q} data={data} error={error} stale={isPlaceholderData} onRetry={refetch}>
       {data && (
         <>
           <Section q={q} type="artists" icon={User} total={data.artists.length} shown={PREVIEW.artists}>
@@ -134,21 +134,29 @@ function SingleType({ q, type }: { q: string; type: Exclude<SearchType, "all"> }
   };
 
   return (
-    <Results q={q} data={data} error={query.error} stale={query.isPlaceholderData}>
+    <Results
+      q={q}
+      data={data}
+      // A failed "Show more" is reported at the button, where the user is.
+      error={query.isFetchNextPageError ? null : query.error}
+      stale={query.isPlaceholderData}
+      onRetry={query.refetch}
+    >
       {data && (
-        <>
+        <div>
           <ArtistRows artists={data.artists} />
           <AlbumRows albums={data.albums} />
           <TrackRows songs={data.songs} />
-        </>
+        </div>
       )}
       {query.hasNextPage && !query.isPlaceholderData && (
-        <div className="text-center">
+        <div className="text-center space-y-3">
+          {query.isFetchNextPageError && <ErrorMessage error={query.error} />}
           <button
             type="button"
             onClick={() => query.fetchNextPage()}
             disabled={query.isFetchingNextPage}
-            className="px-4 py-2 bg-surface border border-border rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50"
+            className={BUTTON}
           >
             {query.isFetchingNextPage ? "Loading..." : "Show more"}
           </button>
@@ -164,6 +172,7 @@ function Results({
   data,
   error,
   stale,
+  onRetry,
   children,
 }: {
   q: string;
@@ -171,6 +180,7 @@ function Results({
   error: unknown;
   /** `data` belongs to the previous query while this one loads. */
   stale: boolean;
+  onRetry: () => void;
   children: ReactNode;
 }) {
   const loading = !error && (!data || stale);
@@ -184,7 +194,14 @@ function Results({
       <p role="status" className="sr-only">
         {loading ? "Searching…" : empty ? `No results for “${q}”` : error ? "" : "Results loaded"}
       </p>
-      {error ? <ErrorMessage error={error} /> : null}
+      {error ? (
+        <div className="space-y-3">
+          <ErrorMessage error={error} />
+          <button type="button" onClick={() => onRetry()} className={BUTTON}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       {loading && count === 0 && (
         <p className="text-text-muted text-center py-16">Searching…</p>
       )}
@@ -251,6 +268,8 @@ function onResultKeyDown(e: KeyboardEvent<HTMLElement>) {
 
 const ROW =
   "flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-surface-hover transition-colors";
+const BUTTON =
+  "px-4 py-2 bg-surface border border-border rounded-lg text-sm text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer disabled:opacity-50";
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-accent";
 
 function ArtistRows({ artists }: { artists: SubsonicArtist[] }) {

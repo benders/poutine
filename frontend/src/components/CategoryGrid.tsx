@@ -23,8 +23,9 @@ interface Props<T, S extends string> {
 
 /**
  * Shared layout for grid-style category pages (Albums, Artists, future
- * Playlists/Genres). Owns the title bar, optional sort dropdown, and the responsive card grid. Pages provide just the data, the per-card
- * markup, and any view-specific header controls via `headerExtra`.
+ * Playlists/Genres). Owns the title bar, optional sort dropdown, and the
+ * responsive card grid. Pages provide just the data, the per-card markup, and
+ * any view-specific header controls via `headerExtra`.
  */
 export function CategoryGrid<T, S extends string>({
   title,

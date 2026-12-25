@@ -161,6 +161,41 @@ describe("SearchPage results (#326)", () => {
     expect(search3).toHaveBeenCalledTimes(1);
   });
 
+  it("moves between results with the arrow keys", async () => {
+    vi.mocked(search3).mockResolvedValue({ ...EMPTY, albums: albums(2) });
+    renderAt("/search?q=al");
+    const first = await screen.findByRole("link", { name: /Album 0/ });
+    const second = screen.getByRole("link", { name: /Album 1/ });
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(second).toHaveFocus();
+    fireEvent.keyDown(second, { key: "ArrowUp" });
+    expect(first).toHaveFocus();
+  });
+
+  it("keeps the results and offers a retry when a later page fails", async () => {
+    vi.mocked(search3)
+      .mockResolvedValueOnce({ ...EMPTY, albums: albums(51) })
+      .mockRejectedValueOnce(new SubsonicError("Offline", 0))
+      .mockResolvedValueOnce({ ...EMPTY, albums: albums(1, 50) });
+    renderAt("/search?q=al&type=albums");
+    fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Offline");
+    expect(screen.getByText("Album 0")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("Album 50")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("can retry a failed search", async () => {
+    vi.mocked(search3)
+      .mockRejectedValueOnce(new SubsonicError("Offline", 0))
+      .mockResolvedValueOnce({ ...EMPTY, albums: [album()] });
+    renderAt("/search?q=kid");
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Kid A")).toBeInTheDocument();
+  });
+
   it("announces when nothing matches", async () => {
     vi.mocked(search3).mockResolvedValue(EMPTY);
     renderAt("/search?q=zzz");

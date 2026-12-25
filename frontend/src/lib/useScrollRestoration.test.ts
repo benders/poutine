@@ -44,6 +44,19 @@ describe("useScrollRestoration", () => {
     expect(main.scrollTop).toBe(777);
   });
 
+  it("ignores scroll events until the position has been restored", async () => {
+    const main = withMain();
+    sessionStorage.setItem("scroll:albums", "600");
+    const { rerender } = renderHook(
+      ({ ready }) => useScrollRestoration("albums", ready),
+      { wrapper, initialProps: { ready: false } },
+    );
+    main.dispatchEvent(new Event("scroll"));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    rerender({ ready: true });
+    expect(main.scrollTop).toBe(600);
+  });
+
   it("does nothing when no value is stored", () => {
     const main = withMain();
     renderHook(() => useScrollRestoration("albums", true), { wrapper });

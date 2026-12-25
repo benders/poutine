@@ -16,7 +16,9 @@ export function useScrollRestoration(key: string, ready: boolean) {
 
     let frame = 0;
     const onScroll = () => {
-      if (frame) return;
+      // Until restored, the short loading page clamps <main> to 0; saving
+      // that would erase the position we are about to restore.
+      if (frame || restoredKey.current !== key) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         sessionStorage.setItem(PREFIX + key, String(container.scrollTop));

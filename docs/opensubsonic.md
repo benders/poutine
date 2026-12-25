@@ -98,7 +98,7 @@ All endpoints support both GET and POST, with and without the `.view` suffix (e.
 |-----------|-----------------|-------------------------------------|
 | `search`  | NOT IMPLEMENTED | Legacy v1 endpoint                  |
 | `search2` | NOT IMPLEMENTED |                                     |
-| `search3` | Implemented     | Every word must match (substring, normalized) in the name, or for albums the album artist, or for songs the track artist, album, or album artist (#326). Ranked: ID or exact, prefix, word start, phrase, all words in the name, then via related names; ties by name then id, so offset paging is stable. Empty or `""` lists everything. Also matches internal IDs (with or without `ar`/`al`/`t` prefix), MusicBrainz IDs, and Poutine share IDs (upstream Navidrome `remote_id`; see [hub-internals.md](hub-internals.md#share-ids)) on artists, albums, and songs |
+| `search3` | Implemented     | Every word (first 10) must match (substring, normalized) in the name, or for albums the album artist, or for songs the track artist, album, or album artist (#326). Ranked: ID or exact, prefix, word start, phrase, all words in the name, then via related names; ties by name then id, so offset paging is stable. Empty, `""` or `*` lists everything. Also matches internal IDs (with or without `ar`/`al`/`t` prefix), MusicBrainz IDs, and Poutine share IDs (upstream Navidrome `remote_id`; see [hub-internals.md](hub-internals.md#share-ids)) on artists, albums, and songs |
 
 ### Playlists
 

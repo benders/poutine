@@ -42,6 +42,8 @@ export function SearchBox() {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const commitRef = useRef<(value: string) => void>(() => {});
+  const scheduleRef = useRef<(value: string) => void>(() => {});
   const cancelPending = useCallback(() => clearTimeout(timer.current), []);
 
   const commit = (value: string) => {
@@ -54,16 +56,24 @@ export function SearchBox() {
     if (onSearchPage) navigate(searchPath(q, type), { replace: true });
     else navigate(searchPath(q));
   };
-  // The timer must run the newest closure, not the one from its keystroke.
-  const commitRef = useRef(commit);
-  useEffect(() => {
-    commitRef.current = commit;
-  });
-
   const schedule = (value: string) => {
     cancelPending();
-    timer.current = setTimeout(() => commitRef.current(value), DEBOUNCE_MS);
+    const { pathname, search } = window.location;
+    timer.current = setTimeout(() => {
+      // The address changes a moment before React renders the new page. In
+      // that gap the effect below has not cancelled us yet, and `commit`
+      // still sees the old location.
+      if (window.location.pathname !== pathname) return;
+      if (window.location.search !== search) scheduleRef.current(value);
+      else commitRef.current(value);
+    }, DEBOUNCE_MS);
   };
+
+  // The timer must run the newest closures, not the ones from its keystroke.
+  useEffect(() => {
+    commitRef.current = commit;
+    scheduleRef.current = schedule;
+  });
 
   // Going anywhere else voids a pending keystroke, so it can't drag the user
   // back to /search from the page they just opened. Our own commits are
@@ -103,8 +113,12 @@ export function SearchBox() {
       e.preventDefault();
       if (text) clear();
       else e.currentTarget.blur();
-    } else if (e.key === "ArrowDown" && focusFirstResult()) {
+    } else if (e.key === "ArrowDown") {
       e.preventDefault();
+      // The rows on screen may still answer the previous query; fetch this
+      // one instead of stepping into them.
+      if (text.trim() !== urlQuery) commit(text);
+      else focusFirstResult();
     }
   };
 

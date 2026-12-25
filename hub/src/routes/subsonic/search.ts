@@ -124,8 +124,9 @@ interface SearchStatement {
  */
 function buildSearch(target: SearchTarget, query: string): SearchStatement {
   const raw = query.trim();
-  // `""` is how several Subsonic clients ask for the whole library (offline sync).
-  if (raw === "" || raw === '""') return assemble(target, "0", "1", {});
+  // `""` is how several Subsonic clients ask for the whole library (offline
+  // sync); `*` always listed everything here too.
+  if (raw === "" || raw === '""' || raw === "*") return assemble(target, "0", "1", {});
 
   const params: Record<string, string> = {
     raw,

@@ -414,11 +414,7 @@ export interface SearchRange {
 /** Page through one or more result types; a type left out of `page` is not searched. */
 export async function search3(
   query: string,
-  page: { artists?: SearchRange; albums?: SearchRange; songs?: SearchRange } = {
-    artists: { count: 10 },
-    albums: { count: 10 },
-    songs: { count: 10 },
-  },
+  page: { artists?: SearchRange; albums?: SearchRange; songs?: SearchRange },
 ): Promise<SubsonicSearchResults> {
   const sr = await subsonicFetch<{
     searchResult3: {
