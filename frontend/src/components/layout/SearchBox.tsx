@@ -32,11 +32,13 @@ export function SearchBox() {
   // letters typed while the navigation was in flight.
   const [committed, setCommitted] = useState(urlQuery);
   const [seenKey, setSeenKey] = useState(location.key);
+  const [resets, setResets] = useState(0);
   if (location.key !== seenKey) {
     setSeenKey(location.key);
     if (!onSearchPage || urlQuery !== committed) {
       setText(urlQuery);
       setCommitted(urlQuery);
+      setResets((n) => n + 1);
     }
   }
 
@@ -75,13 +77,10 @@ export function SearchBox() {
     scheduleRef.current = schedule;
   });
 
-  // Going anywhere else voids a pending keystroke, so it can't drag the user
-  // back to /search from the page they just opened. Our own commits are
-  // exempt: a letter typed mid-navigation still has to be searched.
-  const ownNavigation = onSearchPage && urlQuery === committed;
-  useEffect(() => {
-    if (!ownNavigation) cancelPending();
-  }, [location.key, ownNavigation, cancelPending]);
+  // Whatever reset the text (a link, Back) also voids a pending keystroke, or
+  // it would drag the user back to the search they just left. Our own commits
+  // don't reset: a letter typed mid-navigation still has to be searched.
+  useEffect(cancelPending, [resets, cancelPending]);
   useEffect(() => cancelPending, [cancelPending]);
 
   useEffect(() => {

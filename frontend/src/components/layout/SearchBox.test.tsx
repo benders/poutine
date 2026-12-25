@@ -12,6 +12,7 @@ function Harness() {
       <button onClick={() => navigate(-1)}>Back</button>
       <Link to="/artists">Artists</Link>
       <Link to="/search?q=kid&type=albums">Albums tab</Link>
+      <Link to="/search?q=river">River</Link>
       <input aria-label="Other" />
     </>
   );
@@ -133,6 +134,16 @@ describe("SearchBox following the URL", () => {
     click("Artists");
     settle(1000);
     expect(url()).toBe("/artists");
+  });
+
+  it("drops a pending refinement on Back to an earlier search", () => {
+    renderBox("/search?q=kid");
+    click("River");
+    type("rivers");
+    click("Back");
+    settle(1000);
+    expect(url()).toBe("/search?q=kid");
+    expect(box()).toHaveValue("kid");
   });
 
   it("applies a pending refinement to the type tab clicked meanwhile", () => {
