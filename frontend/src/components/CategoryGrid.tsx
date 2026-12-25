@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Search, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { ErrorMessage } from "@/components/ui/ErrorMessage";
 
 export interface SortOptionDef<T extends string> {
@@ -13,23 +13,19 @@ interface Props<T, S extends string> {
   items: T[] | undefined;
   isLoading: boolean;
   error: unknown;
-  searchPlaceholder: string;
-  search: string;
-  onSearchChange: (v: string) => void;
   sortOptions?: SortOptionDef<S>[];
   sort?: S;
   onSortChange?: (v: S) => void;
   emptyMessage: string;
-  emptySearchMessage: string;
   renderItem: (item: T) => ReactNode;
   itemKey: (item: T) => string;
 }
 
 /**
  * Shared layout for grid-style category pages (Albums, Artists, future
- * Playlists/Genres). Owns the title bar, search box, optional sort dropdown,
- * and the responsive card grid. Pages provide just the data, the per-card
- * markup, and any view-specific header controls via `headerExtra`.
+ * Playlists/Genres). Owns the title bar, optional sort dropdown, and the
+ * responsive card grid. Pages provide just the data, the per-card markup, and
+ * any view-specific header controls via `headerExtra`.
  */
 export function CategoryGrid<T, S extends string>({
   title,
@@ -37,14 +33,10 @@ export function CategoryGrid<T, S extends string>({
   items,
   isLoading,
   error,
-  searchPlaceholder,
-  search,
-  onSearchChange,
   sortOptions,
   sort,
   onSortChange,
   emptyMessage,
-  emptySearchMessage,
   renderItem,
   itemKey,
 }: Props<T, S>) {
@@ -54,16 +46,6 @@ export function CategoryGrid<T, S extends string>({
         <h1 className="text-2xl font-bold text-text-primary">{title}</h1>
         <div className="flex items-center gap-3">
           {headerExtra}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
-            <input
-              type="text"
-              placeholder={searchPlaceholder}
-              value={search}
-              onChange={(e) => onSearchChange(e.target.value)}
-              className="pl-9 pr-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent w-64"
-            />
-          </div>
           {sortOptions && sort !== undefined && onSortChange ? (
             <div className="relative">
               <select
@@ -89,7 +71,7 @@ export function CategoryGrid<T, S extends string>({
         <div className="text-text-muted text-center py-20">Loading...</div>
       ) : !items || items.length === 0 ? (
         <div className="text-text-muted text-center py-20">
-          {search ? emptySearchMessage : emptyMessage}
+          {emptyMessage}
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">

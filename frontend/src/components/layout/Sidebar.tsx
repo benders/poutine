@@ -6,7 +6,6 @@ import { getMusicFolders } from "@/lib/subsonic";
 import {
   Library,
   Users,
-  Search,
   Settings,
   LogOut,
   Disc3,
@@ -34,7 +33,6 @@ interface NavItem {
 // rather than render a broken view.
 const flatNav: NavItem[] = [
   { to: "/artists", icon: Users, label: "Artists" },
-  { to: "/search", icon: Search, label: "Search" },
   { to: "/activity", icon: Activity, label: "Activity", adminOnly: true },
 ];
 

@@ -9,6 +9,7 @@ import { useState } from "react";
 import { ShareIdButton } from "@/components/ShareIdButton";
 import { StarButton } from "@/components/StarButton";
 import { ErrorMessage } from "@/components/ui/ErrorMessage";
+import { useHistoryScrollRestoration } from "@/lib/useScrollRestoration";
 import { Lightbox } from "@/components/Lightbox";
 
 function hashColor(name: string): string {
@@ -34,6 +35,8 @@ export function ReleaseGroupPage() {
     enabled: !!id,
     retry: false,
   });
+
+  useHistoryScrollRestoration(!!album);
 
   if (error) {
     return <div className="py-6"><ErrorMessage error={error} /></div>;
