@@ -143,7 +143,8 @@ Album objects returned by `getAlbum`, `getAlbumList2`, `getArtist`, and
 `search3` carry an ISO 8601 `created` field — the `unified_release_groups.created_at`
 timestamp of when the album first appeared on this hub (via Navidrome
 sync or federation). `getAlbumList2?type=newest` orders by this value
-DESC; the SPA "Recently Added" sort uses it client-side as well.
+DESC (the SPA's Recently Added view); the "Recently Added" sort on other
+album views uses it client-side.
 
 ### Play counts: `playCount` / `played` (#197)
 

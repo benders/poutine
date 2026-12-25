@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { useAuth } from "@/stores/auth";
+import { HOME_PATH } from "@/lib/paths";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { LoginPage } from "@/pages/LoginPage";
 import { InvitePage } from "@/pages/InvitePage";
@@ -33,7 +34,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 // Belt-and-suspenders with the API's own `requireOwner` gate.
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  if (!user?.isAdmin) return <Navigate to="/library/all" replace />;
+  if (!user?.isAdmin) return <Navigate to={HOME_PATH} replace />;
   return <>{children}</>;
 }
 
@@ -61,8 +62,8 @@ export function App() {
           </ProtectedRoute>
         }
       >
-        <Route index element={<Navigate to="/library/all" replace />} />
-        <Route path="library" element={<Navigate to="/library/all" replace />} />
+        <Route index element={<Navigate to={HOME_PATH} replace />} />
+        <Route path="library" element={<Navigate to={HOME_PATH} replace />} />
         <Route path="library/:view" element={<AlbumsPage />} />
         <Route path="playlists" element={<Navigate to="/playlists/favorites" replace />} />
         <Route path="playlists/:view" element={<PlaylistsPage />} />

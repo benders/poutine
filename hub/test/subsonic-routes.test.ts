@@ -558,6 +558,30 @@ describe("Subsonic routes — endpoints", () => {
     expect(body["subsonic-response"].nowPlaying.entry).toEqual([]);
   });
 
+  it("getAlbumList2 type=newest pages newest first, ties by id", async () => {
+    app.db
+      .prepare("INSERT INTO unified_artists (id, name, name_normalized) VALUES ('nw', 'N', 'n')")
+      .run();
+    const add = app.db.prepare(
+      "INSERT INTO unified_release_groups (id, name, name_normalized, artist_id, created_at) VALUES (?, ?, ?, 'nw', ?)",
+    );
+    for (const [id, created] of [
+      ["nw-old", "2990-01-01T00:00:00Z"],
+      ["nw-c", "2999-01-01T00:00:00Z"],
+      ["nw-a", "2999-01-01T00:00:00Z"],
+      ["nw-b", "2999-01-01T00:00:00Z"],
+    ]) add.run(id, id, id, created);
+    const ids: string[] = [];
+    for (const offset of [0, 2]) {
+      const res = await app.inject({
+        method: "GET",
+        url: `/rest/getAlbumList2?u=tester&p=secret&f=json&type=newest&size=2&offset=${offset}`,
+      });
+      for (const a of res.json()["subsonic-response"].albumList2.album) ids.push(a.id);
+    }
+    expect(ids).toEqual(["alnw-a", "alnw-b", "alnw-c", "alnw-old"]);
+  });
+
   it("getAlbumList2 → ok with albumList2 key", async () => {
     const res = await app.inject({
       method: "GET",

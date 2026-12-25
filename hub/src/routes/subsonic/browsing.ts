@@ -319,7 +319,9 @@ export function registerBrowsing(ctx: SubsonicRouteContext): void {
       instanceId = row.id;
     }
 
-    let orderBy = "urg.created_at DESC";
+    // urg.id breaks ties so LIMIT/OFFSET paging is stable across windows.
+    const newest = "urg.created_at DESC, urg.id";
+    let orderBy = newest;
     let where = "WHERE 1=1";
     const params: unknown[] = [];
 
@@ -414,7 +416,7 @@ export function registerBrowsing(ctx: SubsonicRouteContext): void {
         break;
       // highest (ratings) — not tracked; fall back to newest.
       default:
-        orderBy = "urg.created_at DESC";
+        orderBy = newest;
         break;
     }
 
