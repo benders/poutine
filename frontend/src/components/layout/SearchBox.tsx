@@ -128,7 +128,7 @@ export function SearchBox() {
         e.preventDefault();
         commit(text);
       }}
-      className="group relative w-full max-w-xl"
+      className="group relative w-full max-w-xl ml-auto"
     >
       <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none" />
       <input

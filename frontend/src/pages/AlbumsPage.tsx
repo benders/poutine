@@ -7,6 +7,7 @@ import { Disc, Shuffle } from "lucide-react";
 import { useScrollRestoration } from "@/lib/useScrollRestoration";
 import { CategoryGrid, type SortOptionDef } from "@/components/CategoryGrid";
 import { peerDisplayName } from "@/lib/api";
+import { HOME_PATH } from "@/lib/paths";
 
 function hashColor(name: string): string {
   let hash = 0;
@@ -25,6 +26,9 @@ const SORT_OPTIONS: SortOptionDef<SortOption>[] = [
   { value: "recent", label: "Recently Added" },
 ];
 
+/** Views whose order comes from the server; the sort control is hidden. */
+const SERVER_ORDERED = new Set(["random", "frequent", "newest"]);
+
 interface ViewSpec {
   /** Subsonic getAlbumList2 type param. */
   type: string;
@@ -36,7 +40,8 @@ interface ViewSpec {
 
 /**
  * Map a URL view slug to the API params and display title.
- * Slugs: `all`, `random`, `favorites`, `most-played`, `folder-<numericId>`.
+ * Slugs: `all`, `random`, `favorites`, `most-played`, `recently-added`,
+ * `folder-<numericId>`.
  * Returns null for unknown slugs so the page can redirect.
  */
 function resolveView(
@@ -49,6 +54,7 @@ function resolveView(
   // `frequent` is Subsonic's standard most-played list, ranked by album
   // playCount (#197); the server excludes never-played albums.
   if (slug === "most-played") return { type: "frequent", title: "Most Played" };
+  if (slug === "recently-added") return { type: "newest", title: "Recently Added" };
   if (slug.startsWith("folder-")) {
     const id = parseInt(slug.slice("folder-".length), 10);
     if (!Number.isFinite(id)) return null;
@@ -109,9 +115,7 @@ export function AlbumsPage() {
   const sorted = useMemo(() => {
     if (!albums) return undefined;
     const items = [...albums];
-    // Server-ordered views (random shuffle, most-played ranking) keep the
-    // order the API returned; the sort control is hidden in those modes.
-    if (spec?.type !== "random" && spec?.type !== "frequent") {
+    if (spec && !SERVER_ORDERED.has(spec.type)) {
       items.sort((a, b) => {
         switch (sort) {
           case "name":
@@ -133,11 +137,10 @@ export function AlbumsPage() {
     return items;
   }, [albums, sort, spec]);
 
-  if (!spec) return <Navigate to="/library/all" replace />;
+  if (!spec) return <Navigate to={HOME_PATH} replace />;
 
   const isRandom = spec.type === "random";
-  // Views whose order is meaningful server-side; client sort is suppressed.
-  const serverOrdered = isRandom || spec.type === "frequent";
+  const serverOrdered = SERVER_ORDERED.has(spec.type);
 
   return (
     <CategoryGrid<SubsonicAlbum, SortOption>

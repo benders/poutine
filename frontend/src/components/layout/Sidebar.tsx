@@ -14,10 +14,12 @@ import {
   Activity,
   Star,
   Flame,
+  Clock,
   ListMusic,
   Speaker,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { HOME_PATH } from "@/lib/paths";
 import { APP_VERSION } from "@/version";
 import { NavGroup, NavGroupItem } from "./NavGroup";
 
@@ -79,13 +81,14 @@ export function Sidebar() {
         <NavGroup
           label="Albums"
           icon={Library}
-          to="/library/all"
+          to={HOME_PATH}
           storageKey="sidebar:albums:open"
         >
           <NavGroupItem to="/library/all" label="All" />
           <NavGroupItem to="/library/random" label="Random" icon={Shuffle} />
           <NavGroupItem to="/library/favorites" label="Favorites" icon={Star} />
           <NavGroupItem to="/library/most-played" label="Most Played" icon={Flame} />
+          <NavGroupItem to="/library/recently-added" label="Recently Added" icon={Clock} />
           {folders?.map((folder) => (
             <NavGroupItem
               key={folder.id}

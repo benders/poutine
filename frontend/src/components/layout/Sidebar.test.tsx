@@ -67,6 +67,18 @@ describe("Sidebar Albums group", () => {
       "href",
       "/library/most-played",
     );
+    // The heading opens the default view.
+    expect(screen.getByText("Albums").closest("a")).toHaveAttribute(
+      "href",
+      "/library/random",
+    );
+    expect(screen.getByText("Most Played").closest("a")?.nextElementSibling).toBe(
+      screen.getByText("Recently Added").closest("a"),
+    );
+    expect(screen.getByText("Recently Added").closest("a")).toHaveAttribute(
+      "href",
+      "/library/recently-added",
+    );
 
     await waitFor(() => {
       expect(screen.getByText("Alice's Hub")).toBeInTheDocument();

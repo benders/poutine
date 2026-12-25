@@ -101,11 +101,28 @@ describe("AlbumsPage view routing", () => {
     expect(screen.queryByText("Recently Added")).toBeNull();
   });
 
-  it("unknown view slug redirects to /library/all", async () => {
+  it("/library/recently-added keeps the server's newest-first order", async () => {
+    vi.mocked(getAlbumList2).mockResolvedValue([
+      { ...ALBUM, id: "al2", name: "Zebra" },
+      { ...ALBUM, id: "al3", name: "Apple" },
+    ]);
+    renderAt("/library/recently-added");
+    expect(
+      await screen.findByRole("heading", { name: "Recently Added" }),
+    ).toBeInTheDocument();
+    const newest = await screen.findByText("Zebra");
+    expect(vi.mocked(getAlbumList2).mock.calls[0]?.[0]?.type).toBe("newest");
+    expect(
+      newest.compareDocumentPosition(screen.getByText("Apple")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+
+  it("unknown view slug redirects to Random", async () => {
     vi.mocked(getAlbumList2).mockResolvedValue([ALBUM]);
     renderAt("/library/bogus");
     await waitFor(() => expect(getAlbumList2).toHaveBeenCalled());
-    // After redirect we land on All Albums.
-    expect(await screen.findByText("All Albums")).toBeInTheDocument();
+    expect(await screen.findByText("Random Albums")).toBeInTheDocument();
   });
 });

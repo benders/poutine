@@ -292,7 +292,8 @@ Users copy a "Share ID" for an album or artist from its detail page and paste it
 - **`streamUrl(id, format, maxBitRate)`** is the export, not `currentStreamUrl`. A local variable named `currentStreamUrl` would shadow and self-reference; use a distinct name.
 - Subsonic IDs are prefixed: songs `t<uuid>`, albums `al<uuid>`, artists `ar<uuid>`. These appear in URL routes (e.g. `/albums/al<uuid>`) and pass straight to `getAlbum(id)` / `getArtist(id)`.
 - `SubsonicSong.durationMs` = Subsonic `duration` × 1000. Rest of the frontend uses ms.
-- **`getAlbumList2` replaces the old release-group list.** Subsonic has no "release group" concept; albums are flat. The Library page fetches 500 albums and sorts client-side.
+- **`getAlbumList2` replaces the old release-group list.** Subsonic has no "release group" concept; albums are flat. The Library page fetches 500 albums and sorts client-side, except the views in `SERVER_ORDERED` (Random, Most Played, Recently Added), which keep the API order.
+- **`HOME_PATH`** (`lib/paths.ts`, `/library/random`) is the default page: `/`, unknown library views, and the non-admin fallback all lead there.
 - **After `POST /api/admin/hub/sync` succeeds, invalidate** `["albumList2"]`, `["artists"]`, `["admin-instance"]`, `["admin-peers"]`. Without this, the library page shows stale data until React Query's 60 s `staleTime` expires.
 
 ## Search UI
