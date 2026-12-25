@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 
 const PREFIX = "scroll:";
 
@@ -40,4 +41,17 @@ export function useScrollRestoration(key: string, ready: boolean) {
     const top = saved === null ? 0 : Number(saved);
     container.scrollTop = Number.isFinite(top) ? top : 0;
   }, [key, ready]);
+}
+
+/**
+ * Per history entry rather than per page: Back and Forward restore the
+ * position, while following a link opens at the top. Pages need this even with
+ * nothing to restore, because <main> outlives them and keeps its offset (#326).
+ *
+ * The URL is part of the key because every page loaded from scratch (typed
+ * address, new tab) shares the router's key "default".
+ */
+export function useHistoryScrollRestoration(ready: boolean) {
+  const { key, pathname, search } = useLocation();
+  useScrollRestoration(`${key}:${pathname}${search}`, ready);
 }

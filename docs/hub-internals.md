@@ -280,7 +280,7 @@ Users copy a "Share ID" for an album or artist from its detail page and paste it
 
 - **Token**: bare `instance_*.remote_id` — the Navidrome id. No prefix, no encoding. Collision across unrelated Navidromes is negligible. Navidrome 0.64+ ids are 22-char base62. The 0.64 migration (#283) leaves hash-derived album/artist ids unchanged, but re-encodes legacy 32-hex MD5 album ids from pre-BFR (< 0.55) libraries — Share IDs copied before such an upgrade stop resolving.
 - **Sender** (`pickAlbumShareId` / `pickArtistShareId` in `hub/src/routes/subsonic/builders.ts`): picks one source row per entity; prefers `instance_id = 'local'`, else deterministic by instance id. Returned as `shareId` on `getAlbum` / `getArtist` responses.
-- **Receiver**: `/rest/search3` WHERE-clause joins through `unified_*_sources → instance_*` and matches `remote_id` alongside the existing name/UUID/MBID cases. If no hub the receiver syncs has the album, the search is empty (scenario D).
+- **Receiver**: `/rest/search3` (`id_hits` CTE) joins through `unified_*_sources → instance_*` and matches `remote_id` alongside the name/UUID/MBID cases. If no hub the receiver syncs has the album, the search is empty (scenario D).
 - **No federation RPC involved.** Resolution is a local DB lookup against data the receiver already synced via `/proxy/*`.
 
 ## Frontend Subsonic client
@@ -292,8 +292,18 @@ Users copy a "Share ID" for an album or artist from its detail page and paste it
 - **`streamUrl(id, format, maxBitRate)`** is the export, not `currentStreamUrl`. A local variable named `currentStreamUrl` would shadow and self-reference; use a distinct name.
 - Subsonic IDs are prefixed: songs `t<uuid>`, albums `al<uuid>`, artists `ar<uuid>`. These appear in URL routes (e.g. `/albums/al<uuid>`) and pass straight to `getAlbum(id)` / `getArtist(id)`.
 - `SubsonicSong.durationMs` = Subsonic `duration` × 1000. Rest of the frontend uses ms.
-- **`getAlbumList2` replaces the old release-group list.** Subsonic has no "release group" concept; albums are flat. The Library page fetches 500 albums and sorts/filters client-side.
+- **`getAlbumList2` replaces the old release-group list.** Subsonic has no "release group" concept; albums are flat. The Library page fetches 500 albums and sorts client-side.
 - **After `POST /api/admin/hub/sync` succeeds, invalidate** `["albumList2"]`, `["artists"]`, `["admin-instance"]`, `["admin-peers"]`. Without this, the library page shows stale data until React Query's 60 s `staleTime` expires.
+
+## Search UI
+
+One search (#326): `SearchBox` in the top bar (`AppLayout`) writes the URL, `SearchPage` renders it. No per-page filter boxes.
+
+- **`/search?q=…&type=artists|albums|tracks` is the only state** (`lib/search-url.ts`; no `type` = overview). Never hold results or query in component state: Back must restore the listing.
+- **History**: the first commit from another page pushes, refining replaces, result-type tabs push.
+- **`SearchBox` tells its own URL writes from everyone else's** (`committed`). Its own never overwrite the text (keeps a trailing space); any other navigation resets the text and cancels the pending debounce, or a late keystroke drags the user back to `/search`.
+- **Scroll** is restored per history entry (`useHistoryScrollRestoration`); search results keep a 30 min `gcTime` so Back finds every loaded page. Detail pages use the hook too: `<main>` is shared, so they would otherwise open mid-scroll.
+- `/` focuses the box, except while typing in a field or with an `aria-modal` element open. New modals need `aria-modal="true"`.
 
 ## SPA serving
 

@@ -78,15 +78,12 @@ export function AlbumsPage() {
 
   const spec = resolveView(view, folders);
 
-  const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortOption>("name");
-  // Reset search/sort when changing tabs — feels cleaner than carrying a
-  // search across very different lists. Render-phase prev-value pattern
+  // Reset the sort when changing tabs. Render-phase prev-value pattern
   // avoids a cascading-render effect.
   const [prevView, setPrevView] = useState(view);
   if (view !== prevView) {
     setPrevView(view);
-    setSearch("");
     setSort("name");
   }
 
@@ -109,17 +106,9 @@ export function AlbumsPage() {
 
   useScrollRestoration(`albums:${view}`, !!albums);
 
-  const filtered = useMemo(() => {
+  const sorted = useMemo(() => {
     if (!albums) return undefined;
-    let items = [...albums];
-    if (search) {
-      const q = search.toLowerCase();
-      items = items.filter(
-        (a) =>
-          a.name.toLowerCase().includes(q) ||
-          a.artist.toLowerCase().includes(q),
-      );
-    }
+    const items = [...albums];
     // Server-ordered views (random shuffle, most-played ranking) keep the
     // order the API returned; the sort control is hidden in those modes.
     if (spec?.type !== "random" && spec?.type !== "frequent") {
@@ -142,7 +131,7 @@ export function AlbumsPage() {
       });
     }
     return items;
-  }, [albums, search, sort, spec]);
+  }, [albums, sort, spec]);
 
   if (!spec) return <Navigate to="/library/all" replace />;
 
@@ -165,12 +154,9 @@ export function AlbumsPage() {
           </button>
         ) : null
       }
-      items={filtered}
+      items={sorted}
       isLoading={isLoading}
       error={error}
-      searchPlaceholder="Search albums..."
-      search={search}
-      onSearchChange={setSearch}
       sortOptions={serverOrdered ? undefined : SORT_OPTIONS}
       sort={serverOrdered ? undefined : sort}
       onSortChange={serverOrdered ? undefined : setSort}
@@ -179,7 +165,6 @@ export function AlbumsPage() {
           ? "Nothing played yet — albums show up here once you listen."
           : "No albums in your library yet."
       }
-      emptySearchMessage="No albums match your search."
       itemKey={(a) => a.id}
       renderItem={(album) => (
         <AlbumCard album={album} onClick={() => navigate(`/albums/${album.id}`)} />

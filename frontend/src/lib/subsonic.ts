@@ -406,7 +406,20 @@ export async function getAlbum(id: string): Promise<SubsonicAlbumDetail> {
   };
 }
 
-export async function search3(query: string): Promise<SubsonicSearchResults> {
+export interface SearchRange {
+  count: number;
+  offset?: number;
+}
+
+/** Page through one or more result types; a type left out of `page` is not searched. */
+export async function search3(
+  query: string,
+  page: { artists?: SearchRange; albums?: SearchRange; songs?: SearchRange } = {
+    artists: { count: 10 },
+    albums: { count: 10 },
+    songs: { count: 10 },
+  },
+): Promise<SubsonicSearchResults> {
   const sr = await subsonicFetch<{
     searchResult3: {
       artist?: RawArtist[];
@@ -415,9 +428,12 @@ export async function search3(query: string): Promise<SubsonicSearchResults> {
     };
   }>("search3", {
     query,
-    artistCount: "10",
-    albumCount: "10",
-    songCount: "10",
+    artistCount: String(page.artists?.count ?? 0),
+    artistOffset: String(page.artists?.offset ?? 0),
+    albumCount: String(page.albums?.count ?? 0),
+    albumOffset: String(page.albums?.offset ?? 0),
+    songCount: String(page.songs?.count ?? 0),
+    songOffset: String(page.songs?.offset ?? 0),
   });
   const r = sr.searchResult3;
   return {

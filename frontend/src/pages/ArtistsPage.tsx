@@ -1,4 +1,3 @@
-import { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getArtists, artUrl } from "@/lib/subsonic";
@@ -25,7 +24,6 @@ function hashColor(name: string): string {
 
 export function ArtistsPage() {
   const navigate = useNavigate();
-  const [search, setSearch] = useState("");
 
   const { data: artists, isLoading, error } = useQuery({
     queryKey: ["artists"],
@@ -35,24 +33,13 @@ export function ArtistsPage() {
 
   useScrollRestoration("artists", !!artists);
 
-  const filtered = useMemo(() => {
-    if (!artists) return undefined;
-    if (!search) return artists;
-    const q = search.toLowerCase();
-    return artists.filter((a) => a.name.toLowerCase().includes(q));
-  }, [artists, search]);
-
   return (
     <CategoryGrid<SubsonicArtist, never>
       title="Artists"
-      items={filtered}
+      items={artists}
       isLoading={isLoading}
       error={error}
-      searchPlaceholder="Search artists..."
-      search={search}
-      onSearchChange={setSearch}
       emptyMessage="No artists in your library yet."
-      emptySearchMessage="No artists match your search."
       itemKey={(a) => a.id}
       renderItem={(artist) => (
         <button

@@ -6,6 +6,7 @@ import { ChevronRight, Disc } from "lucide-react";
 import { ShareIdButton } from "@/components/ShareIdButton";
 import { StarButton } from "@/components/StarButton";
 import { ErrorMessage } from "@/components/ui/ErrorMessage";
+import { useHistoryScrollRestoration } from "@/lib/useScrollRestoration";
 
 function hashColor(name: string): string {
   let hash = 0;
@@ -34,6 +35,8 @@ export function ArtistDetailPage() {
     enabled: !!id,
     retry: false,
   });
+
+  useHistoryScrollRestoration(!!artist);
 
   if (error) {
     return <div className="py-6"><ErrorMessage error={error} /></div>;
