@@ -4,8 +4,8 @@ import { SOURCE_RANK_ORDER_BY } from "../../library/source-ranking.js";
 
 // ── Source selection subquery ─────────────────────────────────────────────────
 // Returns the best source for a track (highest bitrate). Used for format,
-// bitrate, size, and instance_name. Copy-pasted 3x in getAlbum, getSong,
-// search3 — fine for now, could be a CTE/lateral join if query plans get heavy.
+// bitrate, size, and instance_name. Copy-pasted 2x in getAlbum and getSong;
+// search3 (routes/subsonic/search.ts) evaluates it for one page of rows only.
 const BEST_SOURCE_SUBQUERY = `
   (SELECT ts.format FROM track_sources ts WHERE ts.unified_track_id = ?
    ORDER BY COALESCE(ts.bitrate, 0) DESC LIMIT 1)
@@ -27,8 +27,9 @@ const BEST_SOURCE_INSTANCE_SUBQUERY = `
  * Safe because SQLite statement preparation is idempotent and none of these
  * SQL strings are built from per-request input.
  *
- * Dynamic-SQL queries (e.g. getAlbumList2's WHERE/ORDER BY assembly) are NOT
- * here — they stay inline in routes/subsonic/browsing.ts where the SQL is built.
+ * Dynamic-SQL queries (getAlbumList2's WHERE/ORDER BY assembly, search3's
+ * per-word matching) are NOT here — they stay in routes/subsonic/browsing.ts
+ * and routes/subsonic/search.ts where the SQL is built.
  */
 // Explicit interface (rather than an inferred return type, which trips TS4058
 // under declaration emit; rather than Record<string, Statement>, which would
@@ -53,9 +54,6 @@ export interface SubsonicQueries {
   bestReleaseForGroup: Database.Statement;
   tracksForRelease: Database.Statement;
   trackForSong: Database.Statement;
-  searchArtists: Database.Statement;
-  searchAlbums: Database.Statement;
-  searchSongs: Database.Statement;
   trackForStream: Database.Statement;
   preferredSourceForStream: Database.Statement;
   rankedSourcesForStream: Database.Statement;
@@ -261,77 +259,6 @@ export function createSubsonicQueries(db: Database.Database): SubsonicQueries {
       JOIN unified_release_groups urg ON urg.id = ur.release_group_id
       JOIN unified_artists ua2 ON ua2.id = urg.artist_id
       WHERE ut.id = ?`,
-    ),
-
-    // ── search3 ────────────────────────────────────────────────────────────────
-    searchArtists: db.prepare(
-      `SELECT ua.id, ua.name, ua.image_url, COUNT(urg.id) AS albumCount
-      FROM unified_artists ua
-      LEFT JOIN unified_release_groups urg ON urg.artist_id = ua.id
-      WHERE ua.name_normalized LIKE ?
-        OR ua.id = ? OR ua.id = ?
-        OR ua.musicbrainz_id = ? OR ua.musicbrainz_id = ?
-        OR EXISTS (
-          SELECT 1 FROM unified_artist_sources uas
-          JOIN instance_artists iar ON iar.id = uas.instance_artist_id
-          WHERE uas.unified_artist_id = ua.id AND iar.remote_id = ?
-        )
-      GROUP BY ua.id
-      ORDER BY ua.name_normalized
-      LIMIT ? OFFSET ?`,
-    ),
-    searchAlbums: db.prepare(
-      `SELECT urg.id, urg.name, urg.artist_id, ua.name AS artist_name,
-        urg.year, urg.genre, urg.image_url, urg.created_at,
-        COUNT(ut.id) AS songCount
-      FROM unified_release_groups urg
-      JOIN unified_artists ua ON ua.id = urg.artist_id
-      LEFT JOIN unified_releases ur ON ur.release_group_id = urg.id
-      LEFT JOIN unified_tracks ut ON ut.release_id = ur.id
-      WHERE urg.name_normalized LIKE ?
-        OR urg.id = ? OR urg.id = ?
-        OR urg.musicbrainz_id = ? OR urg.musicbrainz_id = ?
-        OR EXISTS (
-          SELECT 1 FROM unified_release_sources urs
-          JOIN unified_releases ur2 ON ur2.id = urs.unified_release_id
-          JOIN instance_albums ial ON ial.id = urs.instance_album_id
-          WHERE ur2.release_group_id = urg.id AND ial.remote_id = ?
-        )
-      GROUP BY urg.id
-      ORDER BY urg.name_normalized
-      LIMIT ? OFFSET ?`,
-    ),
-    searchSongs: db.prepare(
-      `SELECT
-        ut.id, ut.title, ut.track_number, ut.disc_number,
-        ut.duration_ms, ut.genre, ut.musicbrainz_id,
-        ut.artist_id, ua.name AS artist_name,
-        urg.id AS rg_id, urg.name AS rg_name,
-        urg.year AS rg_year, urg.image_url AS rg_image_url,
-        urg.artist_id AS rg_artist_id, ua2.name AS rg_artist_name,
-        (SELECT ts.format FROM track_sources ts WHERE ts.unified_track_id = ut.id
-         ORDER BY COALESCE(ts.bitrate, 0) DESC LIMIT 1) AS format,
-        (SELECT ts.bitrate FROM track_sources ts WHERE ts.unified_track_id = ut.id
-         ORDER BY COALESCE(ts.bitrate, 0) DESC LIMIT 1) AS bitrate,
-        (SELECT ts.size FROM track_sources ts WHERE ts.unified_track_id = ut.id
-         ORDER BY COALESCE(ts.bitrate, 0) DESC LIMIT 1) AS size,
-        ${audioSourceFields("ut.id")}
-        ${BEST_SOURCE_INSTANCE_SUBQUERY.replace("?", "ut.id")} AS instance_name
-      FROM unified_tracks ut
-      JOIN unified_artists ua ON ua.id = ut.artist_id
-      JOIN unified_releases ur ON ur.id = ut.release_id
-      JOIN unified_release_groups urg ON urg.id = ur.release_group_id
-      JOIN unified_artists ua2 ON ua2.id = urg.artist_id
-      WHERE ut.title_normalized LIKE ?
-        OR ut.id = ? OR ut.id = ?
-        OR ut.musicbrainz_id = ? OR ut.musicbrainz_id = ?
-        OR EXISTS (
-          SELECT 1 FROM track_sources ts2
-          JOIN instance_tracks it ON it.id = ts2.instance_track_id
-          WHERE ts2.unified_track_id = ut.id AND it.remote_id = ?
-        )
-      ORDER BY ut.title_normalized
-      LIMIT ? OFFSET ?`,
     ),
 
     // ── stream / download ──────────────────────────────────────────────────────
