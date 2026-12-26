@@ -77,7 +77,7 @@ All errors return `{ "error": "<message>" }`. The `Poutine-Api-Version` header i
 |--------|----------------------------|---------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `POST` | `/federation/handshake`    | invitation    | Invitee→inviter peer admission. Body: `{ invitation: <base64>, invitee: { id, url, public_key, proof_signature } }`. Inserts the invitee into the inviter's `instances` and marks the invitation consumed. See **Invitations & handshake** below.                                                                                |
 | `GET`  | `/federation/peers`        | peer-signed   | Gossip endpoint. Returns the receiver's known peers (minus `local`, the caller, and any peer without invitation provenance). Each entry carries the original signed invitation that admitted that peer to the cluster, so receivers can verify provenance against the named inviter's public key without prior trust (issue #147). Since v7, also returns a sibling `tombstones` array — see **Tombstone gossip (v7)** below. |
-| `POST` | `/federation/peers/announce` | peer-signed | Immediate-discovery push (issue #163). Body: `application/octet-stream` containing UTF-8 JSON `{ "peer": <GossipPeerEntry> }`. Fired by an inviter right after `POST /handshake` admits a new peer, so the rest of the cluster doesn't wait for the next gossip cycle. The announcer is just a transport; the embedded signed invitation is the only basis for accepting the new peer (same trust model as `GET /peers`). Responses: `200 {ok:true,added:true}` on insert, `200 {ok:true,added:false}` if already known, `400` on rejected entry. v5 peers return `404`; callers swallow that and fall back to gossip. |
+| `POST` | `/federation/peers/announce` | peer-signed | Immediate-discovery push (issue #163). Body: `application/octet-stream` containing UTF-8 JSON `{ "peer": <GossipPeerEntry> }`. Fired by an inviter right after `POST /handshake` admits a new peer, so the rest of the cluster doesn't wait for the next gossip cycle. Accepted only if the embedded invitation verifies and the announcer is the hub that issued it — see **Peer entry acceptance** below. Responses: `200 {ok:true,added:true}` on insert, `200 {ok:true,added:false}` if already known, `400` on rejected entry. v5 peers return `404`; callers swallow that and fall back to gossip. |
 | `GET`  | `/federation/stream/:id`   | peer-signed   | Stream audio from the receiver's local Navidrome to a peer (`:id` is the receiver's Navidrome track ID). Forwards Subsonic transcode params (`format`, `maxBitRate`, `timeOffset`, `estimateContentLength`) and `Range`. The receiver records each successful stream in its own activity log as `kind='proxy'` (issue #121). Since v8, a Subsonic error envelope from Navidrome (HTTP 200 + XML, e.g. stale `:id`) becomes `404 {error}` for code 70, `502 {error}` otherwise, with no `proxy` row (#285). |
 
 Library metadata and cover art travel through `/proxy/*`, which reuses the same Ed25519 signing scheme. See `docs/hub-internals.md` for the `/proxy/*` contract (Phase 1).
@@ -129,9 +129,21 @@ Wire format: `base64(JSON({ payload, signature }))`.
 
 After each library sync, hubs call peers' `GET /federation/peers` and ingest entries they don't yet know. Each gossiped entry carries its full invitation provenance — receivers verify the embedded signature against the named inviter's public key (no expiry check at gossip time; expiry only applies at redemption). This makes cluster membership transitive: once any single hub admits a new peer, the rest discover it on their next sync.
 
+**Peer entry acceptance (receiver side, `ingestGossipEntry` in `hub/src/federation/gossip.ts`, #332).** Receiver policy, not wire format — no protocol bump. An entry for an unknown id is accepted only if:
+
+1. **Inviter known.** `inviter_id` is this hub or a peer in its registry, with the same key, and not tombstoned. Order within a response doesn't matter. One exception, gossip only: a *self-vouched* entry (`inviter_id` = `id`, and `url` / `public_key` are the invitation's own). That is how a hub lists the hub that invited it, and the only way a newcomer learns of hubs upstream of its inviter.
+2. **Signature** verifies.
+3. **Invitation fits the entry.** `invitee_url`, when set, equals `url`; and the nonce has not already admitted another instance. The nonce rule is waived when the sender is the inviter itself. (Neither applies to self-vouched entries.)
+4. **URL** passes `checkPeerUrlSafe`: public address, no query, fragment or userinfo, and `https`. `POUTINE_ALLOW_PRIVATE_PEER_URLS=1` waives the address and `https` rules.
+5. **Limits** (constants in `gossip.ts`): 1 MiB per response, 8 KiB per entry, 64 peer and 256 tombstone entries examined per response, 32 peer rows in total. Invite / accept is exempt from the row cap.
+
+`POST /federation/peers/announce` additionally requires the announcer to be the entry's inviter.
+
+These rules bound what a peer can do; they don't stop an admitted peer from inviting hubs of its own.
+
 ### Immediate announce (v6)
 
-Cycle-based gossip can leave a freshly admitted peer C unable to reach an existing peer B for up to one sync interval (~5 min): C learns of B from A immediately, but B doesn't learn of C until B next polls A (#163). To close the gap, A fans out `POST /federation/peers/announce` to every existing peer right after the handshake completes. The fan-out is detached from the handshake response (so a slow B can't delay C) and best-effort: any failure — network error, `400`, or `404` from a pre-v6 peer — leaves recovery to the next gossip cycle. The announce ingest path reuses the gossip validation function and the same transitive-trust rules; the announcer is just a transport.
+Cycle-based gossip can leave a freshly admitted peer C unable to reach an existing peer B for up to one sync interval (~5 min): C learns of B from A immediately, but B doesn't learn of C until B next polls A (#163). To close the gap, A fans out `POST /federation/peers/announce` to every existing peer right after the handshake completes. The fan-out is detached from the handshake response (so a slow B can't delay C) and best-effort: any failure — network error, `400`, or `404` from a pre-v6 peer — leaves recovery to the next gossip cycle. The announce ingest path reuses the gossip validation function, and also requires the announcer to be the entry's inviter.
 
 Why only on handshake, not on gossip-driven discovery? Transitive announce would re-introduce gossip storms. The handshake path is the one with a measurable timing gap; the gossip path already converges.
 
@@ -173,7 +185,8 @@ TOMBSTONE\n<instance_id>\n<removed_by>\n<created_at>
 3. Resolve `removed_by`'s pinned public key: either the receiver itself, or a peer present in its registry snapshot (disabled peers included — see trust model below). An unresolvable remover (never invited/gossiped to this hub) is rejected rather than trusted blindly.
 4. Reject if `removed_by` is *itself* locally tombstoned by the receiver (see trust model).
 5. Verify the signature against the resolved public key (`verifyTombstone`).
-6. If valid and not already on file, insert verbatim — the original `removed_by`/`created_at`/`signature` are relayed, never re-signed — and flip the named instance's `lifecycle` to `tombstoned` locally if a row exists for it and isn't already tombstoned.
+6. Reject if no `instances` row exists for the named instance and 64 such tombstones are already stored. Tombstones for known instances are never capped.
+7. If valid and not already on file, insert verbatim — the original `removed_by`/`created_at`/`signature` are relayed, never re-signed — and flip the named instance's `lifecycle` to `tombstoned` locally if a row exists for it and isn't already tombstoned.
 
 Deliberately does **not** run the merge pipeline on ingest — gossip fires every sync cycle and merging on every cycle is too heavy. The evicted instance's content drops out at the next merge, which the same sync call runs immediately after gossip.
 
