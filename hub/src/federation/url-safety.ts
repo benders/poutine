@@ -11,6 +11,7 @@ import { promises as dns } from "node:dns";
 
 export interface UrlSafetyOptions {
   allowPrivate?: boolean;
+  requireHttps?: boolean;
 }
 
 export interface UrlSafetyResult {
@@ -71,8 +72,10 @@ function isPrivateAddress(addr: string): boolean {
 }
 
 /**
- * Validate that `value` is a peer-safe URL: http/https scheme, and (unless
- * `allowPrivate`) does not resolve to a private/loopback/reserved address.
+ * Validate that `value` is a peer-safe base URL: http/https scheme, nothing
+ * after the path, no userinfo, and (unless `allowPrivate`) does not resolve to
+ * a private/loopback/reserved address. `requireHttps` additionally refuses
+ * plain http; `allowPrivate` waives that too (dev / LAN meshes).
  */
 export async function checkPeerUrlSafe(
   value: string,
@@ -81,8 +84,17 @@ export async function checkPeerUrlSafe(
   const u = parsePeerUrl(value);
   if (!u) return { ok: false, reason: "URL must be http(s)" };
 
+  // Callers build requests as `peer.url + path`, so a query or fragment would
+  // swallow the path and let the URL's owner choose the whole request target.
+  // Test the raw string: `new URL("http://h/?").search` is empty.
+  if (/[?#]/.test(value)) return { ok: false, reason: "URL must not have a query or fragment" };
+  if (u.username || u.password) return { ok: false, reason: "URL must not carry credentials" };
+
   const allowPrivate = opts?.allowPrivate ?? defaultAllowPrivate();
   if (allowPrivate) return { ok: true };
+  if (opts?.requireHttps && u.protocol !== "https:") {
+    return { ok: false, reason: "URL must be https" };
+  }
 
   const host = u.hostname;
   // Literal IPs: classify directly.

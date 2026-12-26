@@ -419,9 +419,9 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
   // learn about C. Body is one GossipPeerEntry, sent as application/octet-stream
   // (raw JSON bytes) so the federation request signature covers the payload.
   //
-  // Trust model: the announcer (request.peer) is just a transport. C is
-  // accepted iff its embedded signed invitation verifies — identical to
-  // gossip ingestion. v5 peers will return 404; callers swallow that.
+  // Trust model: C is accepted iff its embedded invitation verifies AND the
+  // announcer (request.peer) is the hub that issued it — an announce never
+  // relays. v5 peers will return 404; callers swallow that.
   app.post("/peers/announce", { preHandler: requirePeerAuth }, async (request, reply) => {
     if (!Buffer.isBuffer(request.body)) {
       return reply.code(400).send({ error: "Expected application/octet-stream body" });
@@ -453,11 +453,11 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
         .map((p) => p.id),
     ]);
     const sourceLabel = `announce from ${request.peer.id}`;
-    const outcome = ingestGossipEntry(
+    const outcome = await ingestGossipEntry(
       app.db,
       app.peerRegistry,
       entry,
-      { sourceLabel, ownerId: owner.id, knownIds },
+      { sourceLabel, sourcePeerId: request.peer.id, via: "announce", ownerId: owner.id, knownIds },
       {
         info: (m) => app.log.info(m),
         warn: (m) => app.log.warn(m),

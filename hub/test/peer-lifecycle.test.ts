@@ -402,11 +402,11 @@ describe("gossip suppression of tombstoned peers (#244)", () => {
       inviter_public_key: bRow.inviter_public_key,
     };
 
-    const outcome = ingestGossipEntry(
+    const outcome = await ingestGossipEntry(
       hubA.app.db,
       hubA.app.peerRegistry,
       entry,
-      { sourceLabel: "test", ownerId: crypto.randomUUID(), knownIds },
+      { sourceLabel: "test", sourcePeerId: "lct-b", via: "gossip", ownerId: crypto.randomUUID(), knownIds },
     );
 
     expect(outcome).toBe("rejected");
@@ -453,11 +453,11 @@ describe("gossip suppression of tombstoned peers (#244)", () => {
         hubA.app.peerRegistry.instanceId,
         ...hubA.app.peerRegistry.peers.keys(),
       ]);
-      const outcome = ingestGossipEntry(
+      const outcome = await ingestGossipEntry(
         hubA.app.db,
         hubA.app.peerRegistry,
         entry,
-        { sourceLabel: "test", ownerId: crypto.randomUUID(), knownIds },
+        { sourceLabel: "test", sourcePeerId: "lct-b", via: "gossip", ownerId: crypto.randomUUID(), knownIds },
       );
 
       expect(outcome).toBe("rejected");
@@ -883,8 +883,10 @@ describe("gossip tombstone propagation (#244 Phase 3)", () => {
     };
 
     const owner = hubB.app.db.prepare("SELECT id FROM users LIMIT 1").get() as { id: string };
-    const outcome = ingestGossipEntry(hubB.app.db, hubB.app.peerRegistry, forged, {
+    const outcome = await ingestGossipEntry(hubB.app.db, hubB.app.peerRegistry, forged, {
       sourceLabel: "test",
+      sourcePeerId: "gts-a",
+      via: "gossip",
       ownerId: owner.id,
       knownIds: new Set<string>(["local", "gts-b", "gts-a"]),
     });

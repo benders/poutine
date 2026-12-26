@@ -159,18 +159,18 @@ describe("peer announce (v6, #163)", () => {
     expect(res.status).toBe(401);
   });
 
-  it("ingestGossipEntry helper: alreadyKnown short-circuits", () => {
+  it("ingestGossipEntry helper: alreadyKnown short-circuits", async () => {
     // Sanity coverage for the helper used by both gossip and announce paths.
     // No DB state needed beyond what the hub provides.
     const owner = hubA.app.db.prepare("SELECT id FROM users LIMIT 1").get() as {
       id: string;
     };
     const knownIds = new Set(["local", "hub-a", "hub-z"]);
-    const result = ingestGossipEntry(
+    const result = await ingestGossipEntry(
       hubA.app.db,
       hubA.app.peerRegistry,
       { id: "hub-z" } as Partial<GossipPeerEntry>,
-      { sourceLabel: "test", ownerId: owner.id, knownIds },
+      { sourceLabel: "test", sourcePeerId: "hub-b", via: "announce", ownerId: owner.id, knownIds },
     );
     expect(result).toBe("alreadyKnown");
   });
