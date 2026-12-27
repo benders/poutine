@@ -9,7 +9,7 @@ import type { FastifyPluginAsync } from "fastify";
 import http from "node:http";
 import https from "node:https";
 import { pipeline } from "node:stream/promises";
-import { createRequirePeerAuth } from "../federation/peer-auth.js";
+import { createRequirePeerAuth, MIN_FEDERATION_API_VERSION } from "../federation/peer-auth.js";
 import {
   decodeInvitation,
   verifyInvitationSignature,
@@ -17,12 +17,14 @@ import {
 } from "../federation/invitations.js";
 import { parsePeerPublicKey } from "../federation/signing.js";
 import { checkPeerUrlSafe } from "../federation/url-safety.js";
-import { peerFetch } from "../federation/peer-fetch.js";
+import { peerFetch, readBodyCapped } from "../federation/peer-fetch.js";
+import { tombstoneVerdict } from "../federation/tombstones.js";
+import { WindowCounter, clientAddress } from "../auth/rate-limit.js";
 import {
   ingestGossipEntry,
   type GossipPeerEntry,
 } from "../federation/gossip.js";
-import { USER_AGENT, FEDERATION_API_VERSION } from "../version.js";
+import { USER_AGENT } from "../version.js";
 import { buildStreamParams } from "./stream-params.js";
 import { readIncomingEnvelopeError } from "../adapters/upstream-envelope.js";
 
@@ -39,6 +41,29 @@ const httpsAgent = new https.Agent({
   maxSockets: Infinity,
   maxFreeSockets: 32,
 });
+
+// ── Handshake limits ──────────────────────────────────────────────────────────
+
+export const HANDSHAKE_WINDOW_MS = 10 * 60 * 1000;
+/** Handshakes per client address per window, whatever their outcome. */
+export const HANDSHAKES_PER_ADDRESS = 20;
+/**
+ * Handshakes per invitation per window that get as far as an outbound request.
+ * A failed health check leaves the invitation usable, so without this its
+ * holder could make us send requests for as long as it is valid.
+ */
+export const HANDSHAKES_PER_INVITATION = 10;
+const MAX_HEALTH_BYTES = 64 * 1024;
+
+/** Thrown inside the admission transaction to roll it back with an answer. */
+class HandshakeRefused extends Error {
+  constructor(
+    readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 // ── Plugin ────────────────────────────────────────────────────────────────────
 
@@ -57,6 +82,9 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
     (_req, body, done) => done(null, body),
   );
 
+  const handshakesByAddress = new WindowCounter(HANDSHAKE_WINDOW_MS);
+  const handshakesByInvitation = new WindowCounter(HANDSHAKE_WINDOW_MS);
+
   // POST /federation/handshake — invitee→inviter peer admission (federation v5).
   // Unauthenticated by federation request signing because the invitee is not
   // yet a known peer. Trust is established by:
@@ -74,6 +102,12 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
       };
     };
   }>("/handshake", async (request, reply) => {
+    const address = clientAddress(request);
+    if (handshakesByAddress.increment(address) > HANDSHAKES_PER_ADDRESS) {
+      reply.header("retry-after", handshakesByAddress.retryAfterSeconds(address));
+      return reply.code(429).send({ error: "Too many requests" });
+    }
+
     const { invitation, invitee } = request.body ?? {};
     if (typeof invitation !== "string" || !invitee) {
       return reply.code(400).send({ error: "invitation and invitee are required" });
@@ -93,7 +127,8 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
     try {
       signed = decodeInvitation(invitation);
     } catch (err) {
-      return reply.code(400).send({ error: `Invalid invitation: ${String(err)}` });
+      request.log.warn({ err }, "Handshake: undecodable invitation");
+      return reply.code(400).send({ error: "Invalid invitation" });
     }
 
     // Inviter must be us — invitations are issued and consumed locally.
@@ -148,7 +183,8 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
     try {
       parsePeerPublicKey(invitee.public_key);
     } catch (err) {
-      return reply.code(400).send({ error: `Invalid invitee.public_key: ${String(err)}` });
+      request.log.warn({ err }, "Handshake: invalid invitee.public_key");
+      return reply.code(400).send({ error: "Invalid invitee.public_key" });
     }
     if (!verifyInviteeProof(invitee.public_key, signed.payload.nonce, invitee.proof_signature)) {
       return reply.code(401).send({ error: "Invitee proof_signature does not verify" });
@@ -159,26 +195,32 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(400).send({ error: "Invitee id collides with this hub" });
     }
 
-    // #244 Phase 3 re-admission: a locally tombstoned instance id may not
-    // redeem a new invitation unless that invitation was issued *after* the
-    // tombstone — proof the invitee was genuinely re-invited post-eviction.
-    // No tombstone row on file (e.g. lifecycle set directly, pre-Phase-3
-    // data) means there's no provenance to compare against, so it stays
-    // blocked rather than trusting the claim.
-    const existingInstance = app.db
-      .prepare("SELECT lifecycle FROM instances WHERE id = ?")
-      .get(invitee.id) as { lifecycle: string } | undefined;
-    if (existingInstance?.lifecycle === "tombstoned") {
-      const tombstoneRow = app.db
-        .prepare("SELECT created_at FROM peer_tombstones WHERE instance_id = ?")
-        .get(invitee.id) as { created_at: string } | undefined;
-      const issuedAt = new Date(signed.payload.issued_at).getTime();
-      const clears =
-        tombstoneRow !== undefined && issuedAt > new Date(tombstoneRow.created_at).getTime();
-      if (!clears) {
-        return reply.code(403).send({ error: "Instance is tombstoned by this hub" });
-      }
-      app.db.prepare("DELETE FROM peer_tombstones WHERE instance_id = ?").run(invitee.id);
+    // #244 Phase 3 re-admission: a tombstoned instance may only return on an
+    // invitation issued after the tombstone. Only a check here: the tombstone
+    // is cleared in the admission transaction below.
+    if (tombstoneVerdict(app.db, invitee.id, signed.payload.issued_at) === "blocks") {
+      return reply.code(403).send({ error: "Instance is tombstoned by this hub" });
+    }
+
+    // An id we already hold, under another key, is a different hub. (Same key:
+    // a known peer repeating its handshake, which is harmless.)
+    const heldUnderAnotherKey = (): boolean => {
+      const known = app.db
+        .prepare("SELECT public_key, lifecycle FROM instances WHERE id = ?")
+        .get(invitee.id) as { public_key: string | null; lifecycle: string } | undefined;
+      return (
+        known !== undefined &&
+        known.lifecycle !== "tombstoned" &&
+        known.public_key !== invitee.public_key
+      );
+    };
+    if (heldUnderAnotherKey()) {
+      return reply.code(409).send({ error: "Instance id is already in use" });
+    }
+
+    if (handshakesByInvitation.increment(inv.id) > HANDSHAKES_PER_INVITATION) {
+      reply.header("retry-after", handshakesByInvitation.retryAfterSeconds(inv.id));
+      return reply.code(429).send({ error: "Too many attempts for this invitation" });
     }
 
     // SSRF guard: refuse to fetch /api/health unless the URL is a public
@@ -206,7 +248,10 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
           headers: { "user-agent": USER_AGENT },
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.json()) as { apiVersion?: number; appVersion?: string };
+        const body = JSON.parse(await readBodyCapped(res, MAX_HEALTH_BYTES)) as {
+          apiVersion?: number;
+          appVersion?: string;
+        };
         healthApiVersion = typeof body.apiVersion === "number" ? body.apiVersion : null;
         healthAppVersion = typeof body.appVersion === "string" ? body.appVersion : null;
       } finally {
@@ -216,9 +261,9 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
       app.log.warn({ inviteeUrl, err: String(err) }, "Invitee /api/health unreachable");
       return reply.code(502).send({ error: "Invitee /api/health unreachable" });
     }
-    if (healthApiVersion === null || healthApiVersion < FEDERATION_API_VERSION) {
+    if (healthApiVersion === null || healthApiVersion < MIN_FEDERATION_API_VERSION) {
       return reply.code(409).send({
-        error: `Invitee apiVersion ${healthApiVersion ?? "unknown"} < required ${FEDERATION_API_VERSION}`,
+        error: `Invitee apiVersion ${healthApiVersion ?? "unknown"} < required ${MIN_FEDERATION_API_VERSION}`,
       });
     }
 
@@ -236,6 +281,18 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
     ).next;
 
     const tx = app.db.transaction(() => {
+      // Decided again: the health check yielded. A tombstone may have been
+      // created or gossiped meanwhile, or the id admitted under another key.
+      if (heldUnderAnotherKey()) {
+        throw new HandshakeRefused(409, "Instance id is already in use");
+      }
+      const verdict = tombstoneVerdict(app.db, invitee.id!, signed.payload.issued_at);
+      if (verdict === "blocks") {
+        throw new HandshakeRefused(403, "Instance is tombstoned by this hub");
+      }
+      if (verdict === "clears") {
+        app.db.prepare("DELETE FROM peer_tombstones WHERE instance_id = ?").run(invitee.id);
+      }
       // ON CONFLICT only fires for the re-admission path above (a
       // previously tombstoned instance id whose row we kept) — any other
       // conflict (still-active/disabled id) is a genuine collision the
@@ -285,13 +342,17 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
         )
         .run(invitee.id, inv.id);
       if (upd.changes === 0) {
-        throw new Error("Invitation already consumed");
+        throw new HandshakeRefused(409, "Invitation already consumed");
       }
     });
     try {
       tx();
     } catch (err) {
-      return reply.code(409).send({ error: `Could not insert peer: ${String(err)}` });
+      if (err instanceof HandshakeRefused) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      request.log.error({ err, inviteeId: invitee.id }, "Handshake: could not store peer");
+      return reply.code(409).send({ error: "Could not store peer" });
     }
     app.peerRegistry.reload();
 

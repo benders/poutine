@@ -17,8 +17,14 @@ import {
   type InvitationPayload,
 } from "./invitations.js";
 import { parsePeerPublicKey } from "./signing.js";
-import { verifyTombstone, type TombstoneRecord } from "./tombstones.js";
+import {
+  isPlausiblePastDate,
+  tombstoneVerdict,
+  verifyTombstone,
+  type TombstoneRecord,
+} from "./tombstones.js";
 import { checkPeerUrlSafe } from "./url-safety.js";
+import { readBodyCapped } from "./peer-fetch.js";
 
 // Ingest limits. The mesh target is 4-12 hubs; these leave generous headroom
 // while bounding the rows, health checks and syncs one peer can cause.
@@ -101,25 +107,6 @@ function withinEntrySize(entry: object): boolean {
   return Buffer.byteLength(JSON.stringify(entry), "utf8") <= MAX_GOSSIP_ENTRY_BYTES;
 }
 
-/** Parse a JSON body, giving up as soon as it exceeds `maxBytes`. */
-async function readJsonCapped(res: Response, maxBytes: number): Promise<unknown> {
-  if (!res.body) throw new Error("empty response body");
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      throw new Error(`response exceeds ${maxBytes} bytes`);
-    }
-    chunks.push(value);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
-
 /**
  * #244: true if `instanceId` is tombstoned — either it has a row in
  * `peer_tombstones`, or we still hold an `instances` row for it with
@@ -135,32 +122,6 @@ function isLocallyTombstoned(db: Database.Database, instanceId: string): boolean
     .prepare("SELECT lifecycle FROM instances WHERE id = ?")
     .get(instanceId) as { lifecycle: string } | undefined;
   return row?.lifecycle === "tombstoned";
-}
-
-/**
- * #244 Phase 3: re-admission check. A locally tombstoned instance id can
- * come back if the invitation now being gossiped for it was issued *after*
- * the eviction — proof that the instance was re-invited post-tombstone.
- * Requires a signed `peer_tombstones` row to compare against; a bare
- * `instances.lifecycle = 'tombstoned'` with no tombstone row (e.g. set
- * directly in a test, or pre-Phase-3 data) has no provenance to compare and
- * stays blocked. Pure check — deliberately no side effects, because at the
- * point it runs the entry's invitation signature has NOT been verified yet;
- * the caller clears the tombstone only after full validation, so a forged
- * `issued_at` on an otherwise-invalid entry cannot un-evict anyone.
- */
-function invitationPostdatesTombstone(
-  db: Database.Database,
-  instanceId: string,
-  invitationPayload: unknown,
-): boolean {
-  const issuedAt = (invitationPayload as { issued_at?: unknown } | undefined)?.issued_at;
-  if (typeof issuedAt !== "string") return false;
-  const tombstone = db
-    .prepare("SELECT created_at FROM peer_tombstones WHERE instance_id = ?")
-    .get(instanceId) as { created_at: string } | undefined;
-  if (!tombstone) return false;
-  return new Date(issuedAt).getTime() > new Date(tombstone.created_at).getTime();
 }
 
 /**
@@ -197,6 +158,11 @@ export function ingestGossipTombstone(
 
   if (e.instance_id === registry.instanceId) {
     log?.warn?.(`${sourceLabel}: refused tombstone naming this hub's own instance id`);
+    return "rejected";
+  }
+
+  if (!isPlausiblePastDate(e.created_at)) {
+    log?.warn?.(`${sourceLabel}: tombstone for ${e.instance_id} rejected — created_at is invalid or in the future`);
     return "rejected";
   }
 
@@ -334,12 +300,13 @@ function vetGossipEntry(
   // Pure check only at this point — the tombstone is cleared further down,
   // after the entry's invitation signature has actually been verified.
   let readmit = false;
-  if (typeof e.id === "string" && isLocallyTombstoned(db, e.id)) {
-    if (!invitationPostdatesTombstone(db, e.id, e.invitation_payload)) {
+  if (typeof e.id === "string") {
+    const verdict = tombstoneVerdict(db, e.id, e.invitation_payload?.issued_at);
+    if (verdict === "blocks") {
       log?.info?.(`${sourceLabel}: suppressed re-introduction of tombstoned peer ${e.id}`);
       return "rejected";
     }
-    readmit = true;
+    readmit = verdict === "clears";
   }
   if (
     typeof e.id !== "string" ||
@@ -361,6 +328,11 @@ function vetGossipEntry(
   const p = e.invitation_payload;
   // A signature covers the fields' string forms, not their types.
   if (typeof p.nonce !== "string" || (p.invitee_url != null && typeof p.invitee_url !== "string")) {
+    return "rejected";
+  }
+  // A future issue date would outrank every later tombstone.
+  if (!isPlausiblePastDate(p.issued_at)) {
+    log?.warn?.(`${sourceLabel}: entry ${e.id} rejected — issued_at is invalid or in the future`);
     return "rejected";
   }
   if (
@@ -529,39 +501,41 @@ export async function ingestGossipEntry(
     // 'active'; any other conflicting row (e.g. one outside the registry
     // snapshot because it has no public_key) is left untouched, matching the
     // pre-#244 behavior where the plain INSERT threw.
-    if (readmit) {
-      db.prepare("DELETE FROM peer_tombstones WHERE instance_id = ?").run(e.id);
-    }
-    const info = db.prepare(
-      `INSERT INTO instances
-         (id, name, url, adapter_type, encrypted_credentials, owner_id, status, musicfolder_id,
-          public_key, invitation_payload, invitation_signature, inviter_id, inviter_url, inviter_public_key)
-       VALUES (?, ?, ?, 'subsonic', '', ?, 'offline', ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         url = excluded.url,
-         public_key = excluded.public_key,
-         invitation_payload = excluded.invitation_payload,
-         invitation_signature = excluded.invitation_signature,
-         inviter_id = excluded.inviter_id,
-         inviter_url = excluded.inviter_url,
-         inviter_public_key = excluded.inviter_public_key,
-         lifecycle = 'active',
-         lifecycle_changed_at = datetime('now'),
-         updated_at = datetime('now')
-       WHERE instances.lifecycle = 'tombstoned'`,
-    ).run(
-      e.id,
-      e.id,
-      url,
-      ownerId,
-      next,
-      e.public_key,
-      JSON.stringify(e.invitation_payload),
-      e.invitation_signature,
-      e.inviter_id,
-      e.inviter_url,
-      e.inviter_public_key,
-    );
+    const info = db.transaction(() => {
+      if (readmit) {
+        db.prepare("DELETE FROM peer_tombstones WHERE instance_id = ?").run(e.id);
+      }
+      return db.prepare(
+        `INSERT INTO instances
+           (id, name, url, adapter_type, encrypted_credentials, owner_id, status, musicfolder_id,
+            public_key, invitation_payload, invitation_signature, inviter_id, inviter_url, inviter_public_key)
+         VALUES (?, ?, ?, 'subsonic', '', ?, 'offline', ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           url = excluded.url,
+           public_key = excluded.public_key,
+           invitation_payload = excluded.invitation_payload,
+           invitation_signature = excluded.invitation_signature,
+           inviter_id = excluded.inviter_id,
+           inviter_url = excluded.inviter_url,
+           inviter_public_key = excluded.inviter_public_key,
+           lifecycle = 'active',
+           lifecycle_changed_at = datetime('now'),
+           updated_at = datetime('now')
+         WHERE instances.lifecycle = 'tombstoned'`,
+      ).run(
+        e.id,
+        e.id,
+        url,
+        ownerId,
+        next,
+        e.public_key,
+        JSON.stringify(e.invitation_payload),
+        e.invitation_signature,
+        e.inviter_id,
+        e.inviter_url,
+        e.inviter_public_key,
+      );
+    })();
     if (info.changes === 0) {
       log?.warn?.(`${sourceLabel}: entry ${e.id} conflicts with an existing non-readmission row`);
       return "rejected";
@@ -600,7 +574,7 @@ export async function gossipFromPeer(
   if (!res.ok) {
     throw new Error(`gossip ${peer.id}: HTTP ${res.status}`);
   }
-  const body = (await readJsonCapped(res, MAX_GOSSIP_RESPONSE_BYTES)) as GossipResponse;
+  const body = JSON.parse(await readBodyCapped(res, MAX_GOSSIP_RESPONSE_BYTES)) as GossipResponse;
   if (!body || !Array.isArray(body.peers)) {
     log?.warn?.(`gossip ${peer.id}: malformed response (no peers array)`);
     return result;

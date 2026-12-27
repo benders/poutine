@@ -12,6 +12,7 @@ import { signRequest, verifyRequest } from "./signing.js";
 export interface TombstoneRecord {
   instanceId: string;
   removedBy: string;
+  /** Not covered by the signature: any relay can change it. Display only. */
   reason: string | null;
   createdAt: string;
   signature: string;
@@ -80,4 +81,50 @@ export function verifyTombstone(
     createdAt: record.createdAt,
   });
   return verifyRequest(removerPublicKey, payload, record.signature);
+}
+
+/** Allowed clock difference between hubs; same window as request signing. */
+export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * True if `value` is a date a peer may assert as "when this happened". The
+ * signer picks tombstone `created_at` and invitation `issued_at`, and
+ * re-admission compares the two. A future or unparseable date would win (or
+ * break) every later comparison: an eviction nobody could undo, or a peer
+ * nobody could evict.
+ */
+export function isPlausiblePastDate(value: unknown, now = Date.now()): value is string {
+  if (typeof value !== "string") return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && ms <= now + MAX_CLOCK_SKEW_MS;
+}
+
+/**
+ * Whether an invitation issued at `issuedAt` may admit `instanceId`:
+ *
+ * - `none`: not tombstoned here.
+ * - `clears`: tombstoned, and re-invited afterwards.
+ * - `blocks`: tombstoned, and the invitation is no newer — or there is no
+ *   signed tombstone row to compare against.
+ *
+ * Read-only. Whoever admits the instance deletes the row, in the same
+ * transaction, so a failed attempt leaves the eviction (and its gossip) intact.
+ */
+export function tombstoneVerdict(
+  db: Database.Database,
+  instanceId: string,
+  issuedAt: unknown,
+): "none" | "clears" | "blocks" {
+  const tombstone = db
+    .prepare("SELECT created_at FROM peer_tombstones WHERE instance_id = ?")
+    .get(instanceId) as { created_at: string } | undefined;
+  if (!tombstone) {
+    const row = db.prepare("SELECT lifecycle FROM instances WHERE id = ?").get(instanceId) as
+      | { lifecycle: string }
+      | undefined;
+    return row?.lifecycle === "tombstoned" ? "blocks" : "none";
+  }
+  return isPlausiblePastDate(issuedAt) && Date.parse(issuedAt) > Date.parse(tombstone.created_at)
+    ? "clears"
+    : "blocks";
 }
