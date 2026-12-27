@@ -204,10 +204,17 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
 
     // An id we already hold, under another key, is a different hub. (Same key:
     // a known peer repeating its handshake, which is harmless.)
-    const known = app.db
-      .prepare("SELECT public_key, lifecycle FROM instances WHERE id = ?")
-      .get(invitee.id) as { public_key: string | null; lifecycle: string } | undefined;
-    if (known && known.lifecycle !== "tombstoned" && known.public_key !== invitee.public_key) {
+    const heldUnderAnotherKey = (): boolean => {
+      const known = app.db
+        .prepare("SELECT public_key, lifecycle FROM instances WHERE id = ?")
+        .get(invitee.id) as { public_key: string | null; lifecycle: string } | undefined;
+      return (
+        known !== undefined &&
+        known.lifecycle !== "tombstoned" &&
+        known.public_key !== invitee.public_key
+      );
+    };
+    if (heldUnderAnotherKey()) {
       return reply.code(409).send({ error: "Instance id is already in use" });
     }
 
@@ -274,8 +281,11 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
     ).next;
 
     const tx = app.db.transaction(() => {
-      // Decided again: the health check yielded, and a tombstone may have been
-      // created or gossiped meanwhile.
+      // Decided again: the health check yielded. A tombstone may have been
+      // created or gossiped meanwhile, or the id admitted under another key.
+      if (heldUnderAnotherKey()) {
+        throw new HandshakeRefused(409, "Instance id is already in use");
+      }
       const verdict = tombstoneVerdict(app.db, invitee.id!, signed.payload.issued_at);
       if (verdict === "blocks") {
         throw new HandshakeRefused(403, "Instance is tombstoned by this hub");

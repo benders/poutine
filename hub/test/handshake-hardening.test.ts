@@ -290,6 +290,31 @@ describe("handshake admission rules", () => {
     expect(row).toEqual({ public_key: b.app.publicKeySpec });
   });
 
+  it("refuses an id admitted under a different key during the health check", async () => {
+    const first = newInvitee("racer", (await healthServer(8)).url);
+    const firstInvitation = await invite(a);
+    const server = http.createServer((_req, res) => {
+      void handshake(a, firstInvitation, first).then((r) => {
+        expect(r.statusCode).toBe(200);
+        res.end(JSON.stringify({ apiVersion: 8 }));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const invitation = await invite(a);
+    const res = await handshake(a, invitation, newInvitee("racer", url));
+    expect(res.statusCode).toBe(409);
+    expect(a.app.db.prepare("SELECT public_key FROM instances WHERE id = 'racer'").get()).toEqual({
+      public_key: first.spec,
+    });
+    const { nonce } = decodeInvitation(invitation).payload;
+    expect(
+      a.app.db.prepare("SELECT consumed_at FROM invitations WHERE nonce = ?").get(nonce),
+    ).toEqual({ consumed_at: null });
+  });
+
   it("does not echo internal error text", async () => {
     for (const payload of [
       { invitation: "!!", invitee: { id: "x", url: "x", public_key: "x", proof_signature: "x" } },
