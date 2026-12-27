@@ -16,7 +16,7 @@ import { runFolderAudit } from "../library/folder-audit.js";
 import { getLastScannerConfig, scannerConfigProblems } from "../services/navidrome-native.js";
 import { SubsonicClient } from "../adapters/subsonic.js";
 import { APP_VERSION, FEDERATION_API_VERSION, USER_AGENT } from "../version.js";
-import { peerFetch } from "../federation/peer-fetch.js";
+import { peerFetch, readBodyCapped } from "../federation/peer-fetch.js";
 import { checkPeerUrlSafe } from "../federation/url-safety.js";
 import {
   createInvitation,
@@ -36,7 +36,11 @@ import {
 import { randomUUID } from "node:crypto";
 import { normalizeLanUrl } from "../services/sonos-settings.js";
 import { requireAuth, authenticateSession } from "../auth/middleware.js";
-import { createTombstone } from "../federation/tombstones.js";
+import {
+  createTombstone,
+  isPlausiblePastDate,
+  tombstoneVerdict,
+} from "../federation/tombstones.js";
 import type { PeerLifecycle } from "../federation/peers.js";
 import { SYSTEM_USERNAME } from "../db/system-user.js";
 
@@ -168,6 +172,17 @@ export function otherAdminCount(request: FastifyRequest, excludeId: string): num
 // /logout, and /me are reachable from any namespace. The refresh-token cookie
 // is hard-bound to path `/admin/refresh` for backward compatibility with
 // browser sessions that pre-date the namespace split (#226).
+/** What each `/federation/handshake` refusal means to the invitee's admin. */
+const HANDSHAKE_REFUSALS: Record<number, string> = {
+  400: "the invitation or this hub's URL is not acceptable to it",
+  403: "the invitation is for another URL, or it has removed this hub",
+  404: "it does not know this invitation",
+  409: "the invitation was already used, this hub's version is too old, or its instance id is taken",
+  410: "the invitation has expired",
+  429: "too many attempts, try again later",
+  502: "it could not reach this hub at the URL given",
+};
+
 export const authRoutes: FastifyPluginAsync = async (app) => {
   // POST /admin/login
   app.post<{ Body: { username?: string; password?: string } }>(
@@ -972,7 +987,8 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
       try {
         signed = decodeInvitation(invitation);
       } catch (err) {
-        return reply.code(400).send({ error: `Invalid invitation: ${String(err)}` });
+        request.log.warn({ err }, "Accept: undecodable invitation");
+        return reply.code(400).send({ error: "Invalid invitation" });
       }
 
       const verified = verifyInvitationSignature(signed);
@@ -1006,23 +1022,16 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
       // postdates our tombstone — the same rule the inviter-side handshake
       // applies (see routes/federation.ts). Checked before the network call
       // so a refused accept never contacts the evicted hub.
-      const existingInviter = app.db
-        .prepare("SELECT lifecycle FROM instances WHERE id = ?")
-        .get(signed.payload.inviter_id) as { lifecycle: PeerLifecycle } | undefined;
-      if (existingInviter?.lifecycle === "tombstoned") {
-        const tombstoneRow = app.db
-          .prepare("SELECT created_at FROM peer_tombstones WHERE instance_id = ?")
-          .get(signed.payload.inviter_id) as { created_at: string } | undefined;
-        const clears =
-          tombstoneRow !== undefined &&
-          new Date(signed.payload.issued_at).getTime() >
-            new Date(tombstoneRow.created_at).getTime();
-        if (!clears) {
-          return reply.code(403).send({ error: "Inviter is tombstoned by this hub" });
-        }
-        app.db
-          .prepare("DELETE FROM peer_tombstones WHERE instance_id = ?")
-          .run(signed.payload.inviter_id);
+      // The tombstone is cleared below, once the inviter has admitted us.
+      if (!isPlausiblePastDate(signed.payload.issued_at)) {
+        return reply.code(400).send({
+          error: "Invitation is dated in the future. Check the clocks of both hubs",
+        });
+      }
+      const inviterId = signed.payload.inviter_id;
+      const issuedAt = signed.payload.issued_at;
+      if (tombstoneVerdict(app.db, inviterId, issuedAt) === "blocks") {
+        return reply.code(403).send({ error: "Inviter is tombstoned by this hub" });
       }
 
       const proof = signInviteeProof(app.privateKey, signed.payload.nonce);
@@ -1048,6 +1057,8 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
             "poutine-api-version": String(FEDERATION_API_VERSION),
           },
           body: JSON.stringify(requestBody),
+          // The inviter calls back to our /api/health before it answers.
+          signal: AbortSignal.timeout(20_000),
         });
       } catch (err) {
         // Detail (incl. a refused redirect) is logged, not echoed (#156).
@@ -1056,9 +1067,13 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
       }
 
       if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        return reply.code(res.status).send({
-          error: `Handshake rejected by inviter: ${text || res.statusText}`,
+        const detail = await readBodyCapped(res, 4096).catch(() => "(unreadable)");
+        request.log.warn({ handshakeUrl, status: res.status, detail }, "Accept: inviter refused the handshake");
+        // The inviter's text is remote input: log it, answer with our own.
+        // 401 here would make the SPA think its own session had expired.
+        const code = res.status in HANDSHAKE_REFUSALS ? res.status : 502;
+        return reply.code(code).send({
+          error: `Handshake rejected by inviter: ${HANDSHAKE_REFUSALS[res.status] ?? `HTTP ${res.status}`}`,
         });
       }
 
@@ -1077,7 +1092,13 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
           .get() as { next: number }
       ).next;
       const url = signed.payload.inviter_url.replace(/\/+$/, "");
-      try {
+      const store = app.db.transaction(() => {
+        // Decided again: the handshake yielded.
+        const verdict = tombstoneVerdict(app.db, inviterId, issuedAt);
+        if (verdict === "blocks") return false;
+        if (verdict === "clears") {
+          app.db.prepare("DELETE FROM peer_tombstones WHERE instance_id = ?").run(inviterId);
+        }
         // Idempotent: re-accepting from an already-known inviter refreshes
         // our stored provenance to the fresh invitation instead of erroring
         // on the PK. This matters for #244 re-admission — a re-invited hub
@@ -1119,8 +1140,15 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
             url,
             signed.payload.inviter_public_key,
           );
+        return true;
+      });
+      try {
+        if (!store()) {
+          return reply.code(403).send({ error: "Inviter is tombstoned by this hub" });
+        }
       } catch (err) {
-        return reply.code(409).send({ error: `Could not insert peer: ${String(err)}` });
+        request.log.error({ err, inviterId }, "Accept: could not store inviter");
+        return reply.code(409).send({ error: "Could not store peer" });
       }
       app.peerRegistry.reload();
       return { ok: true, peerId: signed.payload.inviter_id, peerUrl: url };

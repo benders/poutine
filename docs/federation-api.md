@@ -108,6 +108,8 @@ Peers join a cluster via signed invitations rather than shared config files. The
 
 3. **Admit.** *A* verifies (a) its own signature on the invitation, (b) *B*'s proof signature against *B*'s claimed public key, (c) the invitation row is unconsumed and unexpired, (d) `inviteeUrl` matches if specified, (e) *B*'s `/api/health` is reachable and reports `apiVersion >= 5`. On success, *A* inserts *B* into `instances` with full provenance (`invitation_payload`, `invitation_signature`, `inviter_*` columns) and marks the invitation consumed. *B* mirrors the same row locally for *A*.
 
+**Handshake refusals and limits.** Receiver policy, no protocol bump. An invitee `id` the inviter already holds under another key → `409`, invitation not consumed. `429` + `Retry-After` past 20 handshakes per client address per 10 min, or past 10 per invitation that reach the health check (a failed check leaves the invitation usable, so it needs its own bound). Bodies are fixed strings; causes go to the log. *B*'s accept route likewise logs *A*'s answer and returns its own wording per status, mapping any status outside 400/403/404/409/410/429/502 to `502`.
+
 ### Invitation payload (canonical signing form)
 
 Newline-joined fields, in this order:
@@ -168,7 +170,7 @@ Peer eviction (issue #244) is a local admin action first: `DELETE /api/admin/hub
 }
 ```
 
-`reason` is nullable. A v5/v6 responder simply omits `tombstones`; a v7 client treats an absent field as an empty list — no version negotiation needed.
+`reason` is nullable and **not signed**: any relay can alter it. Display only, never a basis for a decision. A v5/v6 responder simply omits `tombstones`; a v7 client treats an absent field as an empty list — no version negotiation needed.
 
 **Canonical signing payload** (newline-joined, mirrors the invitation/request signing convention):
 
@@ -180,7 +182,7 @@ TOMBSTONE\n<instance_id>\n<removed_by>\n<created_at>
 
 **Verification (receiver side, `ingestGossipTombstone` in `hub/src/federation/gossip.ts`).** For each gossiped tombstone entry:
 
-1. Reject if it names the receiver's own instance id — a peer cannot evict the local hub from its own instance.
+1. Reject if it names the receiver's own instance id — a peer cannot evict the local hub from its own instance. Reject if `created_at` is unparseable or more than 5 minutes in the future: the signer chooses it, and a far-future date would outrank every later invitation. For the same reason gossip and accept reject an invitation whose `issued_at` is in the future.
 2. Reject if it is **stale**: the receiver's locally stored invitation for the named instance has an `issued_at` later than the tombstone's `created_at`. This is what makes the mesh converge after a re-admission — a lagging hub relaying the pre-re-invitation tombstone must not re-evict the peer.
 3. Resolve `removed_by`'s pinned public key: either the receiver itself, or a peer present in its registry snapshot (disabled peers included — see trust model below). An unresolvable remover (never invited/gossiped to this hub) is rejected rather than trusted blindly.
 4. Reject if `removed_by` is *itself* locally tombstoned by the receiver (see trust model).
@@ -194,11 +196,11 @@ Deliberately does **not** run the merge pipeline on ingest — gossip fires ever
 
 **Re-admission.** A locally tombstoned instance id can rejoin if the invitation that re-admits it was issued *after* the tombstone's `created_at` — proof the instance was genuinely re-invited post-eviction, not just replaying an old, still-unconsumed invitation:
 
-- **Handshake** (`POST /federation/handshake`): if the invitee id is locally tombstoned, the inviter compares the invitation's `issued_at` against the tombstone's `created_at`. Postdated → the tombstone row is deleted and the instance is admitted as `active` (an `ON CONFLICT(id) DO UPDATE ... WHERE instances.lifecycle = 'tombstoned'` upsert, since the row was kept, not deleted, through eviction). Not postdated, or no tombstone row on file to compare against → `403 {"error": "Instance is tombstoned by this hub"}`.
+- **Handshake** (`POST /federation/handshake`): if the invitee id is locally tombstoned, the inviter compares the invitation's `issued_at` against the tombstone's `created_at`. Postdated → once the health check has passed, one transaction repeats the check, deletes the tombstone row and admits the instance as `active`; a failed handshake leaves the tombstone in place (an `ON CONFLICT(id) DO UPDATE ... WHERE instances.lifecycle = 'tombstoned'` upsert, since the row was kept, not deleted, through eviction). Not postdated, or no tombstone row on file to compare against → `403 {"error": "Instance is tombstoned by this hub"}`.
 - **Gossip** (`ingestGossipEntry`): the same postdating check runs against the gossiped peer entry's embedded `invitation_payload.issued_at` before the existing tombstone-suppression check rejects it. The tombstone is only actually cleared **after** the entry's invitation signature verifies against the pinned inviter key — a forged `issued_at` on an otherwise-invalid entry cannot un-evict anyone. Clearing also flips the local `instances` row back to `active` via the same upsert pattern, so a previously-evicted-then-re-invited peer can be re-discovered through gossip, not just direct handshake.
-- **Invitee-side accept** (`POST /api/admin/hub/peers/accept`, admin API, not wire): the mirror direction of the handshake check. If the *inviter's* id is locally tombstoned, the invitation's `issued_at` must postdate that tombstone's `created_at` or the accept is refused with `403 {"error": "Inviter is tombstoned by this hub"}` before any network call is made. Postdated → the tombstone row is deleted and the inviter's mirror row is upserted; the upsert flips `tombstoned → active` but leaves a locally `disabled` inviter disabled — accepting an invitation does not override local policy.
+- **Invitee-side accept** (`POST /api/admin/hub/peers/accept`, admin API, not wire): the mirror direction of the handshake check. If the *inviter's* id is locally tombstoned, the invitation's `issued_at` must postdate that tombstone's `created_at` or the accept is refused with `403 {"error": "Inviter is tombstoned by this hub"}` before any network call is made. Postdated → after the inviter has answered `200`, one transaction repeats the check, deletes the tombstone row and upserts the inviter's mirror row; the upsert flips `tombstoned → active` but leaves a locally `disabled` inviter disabled — accepting an invitation does not override local policy.
 
-Both paths require a genuine `peer_tombstones` row to compare timestamps against — an instance with `lifecycle = 'tombstoned'` but no tombstone row (only possible via direct DB manipulation or pre-v7 data) has no provenance to clear and stays permanently blocked.
+All paths share `tombstoneVerdict` (`hub/src/federation/tombstones.ts`) and require a genuine `peer_tombstones` row to compare timestamps against — an instance with `lifecycle = 'tombstoned'` but no tombstone row (only possible via direct DB manipulation or pre-v7 data) has no provenance to clear and stays permanently blocked.
 
 ---
 
