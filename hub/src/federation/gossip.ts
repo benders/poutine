@@ -519,6 +519,7 @@ export async function ingestGossipEntry(
            inviter_url = excluded.inviter_url,
            inviter_public_key = excluded.inviter_public_key,
            lifecycle = 'active',
+           bound_signatures = 0,
            lifecycle_changed_at = datetime('now'),
            updated_at = datetime('now')
          WHERE instances.lifecycle = 'tombstoned'`,

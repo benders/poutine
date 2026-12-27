@@ -88,6 +88,37 @@ export function canonicalSigningPayload(input: {
   );
 }
 
+/**
+ * v9 request payload. Adds what the v5 form lacks: the receiver (`audience`),
+ * so a request to one hub is worthless at another, and a `nonce`, so it works
+ * once. The first line keeps it from being mistaken for anything else we sign.
+ */
+export function canonicalBoundPayload(input: {
+  method: string;
+  path: string;
+  bodyHash: string;
+  timestamp: string;
+  instanceId: string;
+  userAssertion: string;
+  audience: string;
+  nonce: string;
+}): Buffer {
+  return Buffer.from(
+    [
+      "poutine-request/v9",
+      input.method,
+      input.path,
+      input.bodyHash,
+      input.timestamp,
+      input.instanceId,
+      input.userAssertion,
+      input.audience,
+      input.nonce,
+    ].join("\n"),
+    "utf8",
+  );
+}
+
 // ── Hash helper ───────────────────────────────────────────────────────────────
 
 export function sha256Hex(buf: Buffer | string): string {

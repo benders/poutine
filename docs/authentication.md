@@ -235,9 +235,9 @@ Setting a different `POUTINE_OWNER_PASSWORD` in env never overwrites a non-empty
 
 **Who** — `hub/src/proxy/auth.ts`, peers only:
 
-- All four `x-poutine-*` signing headers required; missing any → `401`. Validated against the in-memory peer registry (DB-backed, sourced from the `instances` table since federation v5; see [federation-api.md](federation-api.md)). Sets `request.proxyAuth = { kind: "peer", peerId }`.
+- Same verifier as `/federation/*` (`federation/verify-peer-request.ts`): `x-poutine-*` signing headers required, otherwise `401`. Validated against the in-memory peer registry (DB-backed, sourced from the `instances` table since federation v5; see [federation-api.md](federation-api.md)). Sets `request.proxyAuth = { kind: "peer", peerId }`.
 - **No local-user path.** A JWT (header or cookie) or Subsonic `u+p` / `u+t+s` is not a credential here → `401`. Local users reach the library through `/rest/*`; nothing in the SPA calls `/proxy/*`.
-- Then, in order: version floor (`Poutine-Api-Version` ≥ `MIN_FEDERATION_API_VERSION`, else `403`) and lifecycle gate (non-`active` peer → uniform `403 {"error":"forbidden"}`), both after signature verification. Same policy as `/federation/*` (`federation/peer-auth.ts`) — keep the two in step.
+- Then, in order: lifecycle gate (non-`active` peer → uniform `403 {"error":"forbidden"}`) and version floor (`Poutine-Api-Version` ≥ `MIN_FEDERATION_API_VERSION`, else `403`), both after signature verification. One implementation for both surfaces.
 - Signed body hash is always `-`: the tier takes no bodies.
 
 **What** — `hub/src/routes/proxy.ts`, checked in `onRequest` (before auth, before body parsing):

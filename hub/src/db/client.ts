@@ -367,6 +367,10 @@ function migrateInstancesLifecycle(db: Database.Database): void {
     logMigration("Adding lifecycle_changed_at column to instances table");
     db.exec("ALTER TABLE instances ADD COLUMN lifecycle_changed_at TEXT");
   }
+  if (!names.has("bound_signatures")) {
+    logMigration("Adding bound_signatures column to instances table");
+    db.exec("ALTER TABLE instances ADD COLUMN bound_signatures INTEGER NOT NULL DEFAULT 0");
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS peer_tombstones (

@@ -22,6 +22,7 @@ import { ArtCache } from "./services/art-cache.js";
 import { loadOrCreatePrivateKey } from "./federation/signing.js";
 import { loadPeerRegistry } from "./federation/peers.js";
 import { createFederationFetcher } from "./federation/sign-request.js";
+import { createPeerVerifier, type PeerVerifier } from "./federation/verify-peer-request.js";
 import { seedSyntheticInstances } from "./library/seed-instances.js";
 import { setPassword } from "./auth/passwords.js";
 import { ensureJwtSecret } from "./auth/jwt-secret.js";
@@ -95,6 +96,8 @@ declare module "fastify" {
    */
   userInviteKey: Buffer;
   federatedFetch: ReturnType<typeof FetcherFactory>;
+  /** Shared by /federation/* and /proxy/*; holds the replay cache. */
+  verifyPeerRequest: PeerVerifier;
   syncOpService: SyncOperationService;
   streamTracking: StreamTrackingService;
   /** Per-instance stream circuit breaker for source failover (#241). */
@@ -373,6 +376,7 @@ export async function buildApp(
   );
 
   app.decorate("peerRegistry", peerRegistry);
+  app.decorate("verifyPeerRequest", createPeerVerifier({ registry: peerRegistry, db }));
   app.decorate("privateKey", privateKey);
   app.decorate("publicKeySpec", `ed25519:${publicKeyBase64}`);
   app.decorate(
@@ -496,7 +500,7 @@ export async function buildApp(
 
   await app.register(proxyRoutes, {
     prefix: "/proxy",
-    registry: peerRegistry,
+    verifyPeerRequest: app.verifyPeerRequest,
   });
 
   // Sonos casting (issue #108, #184). Infra is built unconditionally so the

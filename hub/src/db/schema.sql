@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS instances (
   -- `status`, which liveness/health-checks churn constantly.
   lifecycle TEXT NOT NULL DEFAULT 'active', -- active | disabled | tombstoned
   lifecycle_changed_at TEXT,
+  -- 1 once the peer has sent a v9 signature, which names its receiver. From
+  -- then on its legacy signatures are refused. Cleared by enable/re-admission.
+  bound_signatures INTEGER NOT NULL DEFAULT 0,
   -- Library-shrink guard (#297): set while a sync's deletions are being held
   -- back because the library shrank too far (NULL otherwise). The owner
   -- accepts a genuine removal by setting accept_shrink_once, consumed by the
