@@ -6,7 +6,7 @@
 // peer URLs to public http(s) endpoints by default; tests / local dev
 // override via POUTINE_ALLOW_PRIVATE_PEER_URLS=1.
 
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { promises as dns } from "node:dns";
 
 export interface UrlSafetyOptions {
@@ -19,7 +19,12 @@ export interface UrlSafetyResult {
   reason?: string;
 }
 
-function defaultAllowPrivate(): boolean {
+/** Names the setting: this is what an operator building a LAN mesh hits first. */
+const NON_PUBLIC_REASON =
+  "URL resolves to a non-public address (for a LAN or VPN cluster, set POUTINE_ALLOW_PRIVATE_PEER_URLS=1)";
+
+/** Whether peers at private addresses are allowed (dev, tests, LAN meshes). */
+export function allowPrivatePeers(): boolean {
   if (process.env.POUTINE_ALLOW_PRIVATE_PEER_URLS === "1") return true;
   return process.env.NODE_ENV !== "production";
 }
@@ -34,41 +39,41 @@ export function parsePeerUrl(value: string): URL | null {
   }
 }
 
-// RFC1918 + loopback + link-local + CGNAT + reserved/multicast ranges.
-function isPrivateIPv4(addr: string): boolean {
-  const parts = addr.split(".").map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-  const [a, b] = parts;
-  if (a === 10) return true;
-  if (a === 127) return true;                          // loopback
-  if (a === 169 && b === 254) return true;             // link-local
-  if (a === 172 && b >= 16 && b <= 31) return true;    // RFC1918
-  if (a === 192 && b === 168) return true;             // RFC1918
-  if (a === 100 && b >= 64 && b <= 127) return true;   // CGNAT
-  if (a === 0) return true;                            // "this" network
-  if (a >= 224) return true;                           // multicast / reserved
-  return false;
+// Loopback, private, link-local, CGNAT, reserved and multicast ranges.
+// `BlockList` also applies the IPv4 rules to IPv4-mapped IPv6 addresses, in
+// either spelling (`::ffff:10.0.0.1`, `::ffff:a00:1`).
+const nonPublic = new BlockList();
+for (const [net, prefix] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10], // CGNAT
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16], // link-local, incl. cloud metadata
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+  ["224.0.0.0", 3], // multicast + reserved
+] as const) {
+  nonPublic.addSubnet(net, prefix, "ipv4");
+}
+for (const [net, prefix] of [
+  ["::", 128],
+  ["::1", 128],
+  ["fc00::", 7], // ULA
+  ["fe80::", 10], // link-local
+  ["ff00::", 8], // multicast
+] as const) {
+  nonPublic.addSubnet(net, prefix, "ipv6");
 }
 
-function isPrivateIPv6(addr: string): boolean {
-  const lower = addr.toLowerCase();
-  if (lower === "::1" || lower === "::") return true;
-  if (lower.startsWith("fe80:")) return true;          // link-local
-  if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // ULA
-  if (lower.startsWith("ff")) return true;             // multicast
-  // IPv4-mapped (::ffff:a.b.c.d)
-  if (lower.startsWith("::ffff:")) {
-    const v4 = lower.slice(7);
-    if (isIP(v4) === 4) return isPrivateIPv4(v4);
-  }
-  return false;
-}
-
-function isPrivateAddress(addr: string): boolean {
+export function isPrivateAddress(addr: string): boolean {
   const fam = isIP(addr);
-  if (fam === 4) return isPrivateIPv4(addr);
-  if (fam === 6) return isPrivateIPv6(addr);
-  return true; // unknown — refuse by default
+  if (fam === 0) return true; // unknown — refuse by default
+  return nonPublic.check(addr, fam === 4 ? "ipv4" : "ipv6");
+}
+
+/** `URL.hostname` keeps the brackets on an IPv6 literal; `isIP` wants none. */
+export function bareHost(u: URL): string {
+  return u.hostname.replace(/^\[|\]$/g, "");
 }
 
 /**
@@ -90,24 +95,23 @@ export async function checkPeerUrlSafe(
   if (/[?#]/.test(value)) return { ok: false, reason: "URL must not have a query or fragment" };
   if (u.username || u.password) return { ok: false, reason: "URL must not carry credentials" };
 
-  const allowPrivate = opts?.allowPrivate ?? defaultAllowPrivate();
+  const allowPrivate = opts?.allowPrivate ?? allowPrivatePeers();
   if (allowPrivate) return { ok: true };
   if (opts?.requireHttps && u.protocol !== "https:") {
     return { ok: false, reason: "URL must be https" };
   }
 
-  const host = u.hostname;
+  const host = bareHost(u);
   // Literal IPs: classify directly.
   if (isIP(host) !== 0) {
     return isPrivateAddress(host)
-      ? { ok: false, reason: "URL resolves to a non-public address" }
+      ? { ok: false, reason: NON_PUBLIC_REASON }
       : { ok: true };
   }
 
-  // Hostname: resolve and reject if any address is private. Note this still
-  // permits a (small) DNS-rebind window between this check and the actual
-  // fetch; a fully hardened implementation would resolve once and connect
-  // to the resolved IP. Out of scope here.
+  // Hostname: resolve and reject if any address is private. DNS can answer
+  // differently later, so `peerFetch` applies the same rule to the address
+  // each connection actually uses.
   let addrs: { address: string }[];
   try {
     addrs = await dns.lookup(host, { all: true, verbatim: true });
@@ -119,7 +123,7 @@ export async function checkPeerUrlSafe(
   }
   for (const a of addrs) {
     if (isPrivateAddress(a.address)) {
-      return { ok: false, reason: "URL resolves to a non-public address" };
+      return { ok: false, reason: NON_PUBLIC_REASON };
     }
   }
   return { ok: true };

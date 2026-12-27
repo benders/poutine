@@ -284,10 +284,8 @@ upstream failures. Residual, documented-accepted risks:
   transitive trust).
 - **No nonce** — a signed request is replayable within the 5-minute window.
   Moot for read-only endpoints; relevant if the contract grows mutations.
-- **DNS rebinding** between the handshake's SSRF check and later fetches —
-  documented in `url-safety.ts`; mitigated only by the peer having to re-resolve
-  to a private IP *and* us refetching. Accept for a trusted hub; revisit if
-  the mesh grows.
+- ~~**DNS rebinding** between the handshake's SSRF check and later fetches.~~
+  Fixed (#334): every outbound peer connection checks the address it connects to.
 - Untrusted **catalog data** (artist/album names, genres) from peers flows into
   the merged catalog and the SPA. No injection vector found (parameterized SQL,
   React escaping), but peers can serve junk/offensive metadata.
@@ -443,7 +441,7 @@ M2 source-IP-based LAN gate, M10 password strength floor.
 ## References
 
 `docs/authentication.md` (token lifecycle), `docs/federation-api.md` (§8 trust
-model), `docs/pitfalls.md` (proxy error-echo rule, DNS rebinding note),
+model), `docs/pitfalls.md` (proxy error-echo rule),
 `docs/hub-internals.md` (keyfile, env), `hub/src/auth/*`,
 `hub/src/routes/{proxy,dlna,sonos,admin,federation}.ts`,
 `hub/src/federation/{signing,peer-auth,url-safety}.ts`,
