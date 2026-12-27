@@ -127,6 +127,8 @@ describe("security headers", () => {
   it.each([
     ["/api/health/live", SPA_CSP],
     ["/rest/ping", RELAYED_CSP],
+    ["/%72est/ping", RELAYED_CSP],
+    ["/%70roxy/rest/ping", RELAYED_CSP],
     ["/proxy/rest/ping", RELAYED_CSP],
     ["/federation/peers", RELAYED_CSP],
   ])("%s", async (url, csp) => {

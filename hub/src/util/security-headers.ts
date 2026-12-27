@@ -34,7 +34,9 @@ const RELAYED_PREFIXES = ["/rest", "/proxy", "/federation"];
  */
 export function registerSecurityHeaders(app: FastifyInstance): void {
   app.addHook("onRequest", async (request, reply) => {
-    const relayed = RELAYED_PREFIXES.some((p) => request.url.startsWith(p));
+    // The matched route, not the raw URL: the router decodes `/%72est/ping`.
+    const path = request.routeOptions.url ?? request.url;
+    const relayed = RELAYED_PREFIXES.some((p) => path.startsWith(p));
     reply.raw.setHeader("content-security-policy", relayed ? RELAYED_CSP : SPA_CSP);
     reply.raw.setHeader("x-content-type-options", "nosniff");
     // Media URLs carry credentials in the query string.
