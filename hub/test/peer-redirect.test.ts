@@ -311,7 +311,8 @@ describe("accept runs checkPeerUrlSafe on inviter_url (#317)", () => {
       payload: { invitation, ourUrl: hubA.url },
     });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({ error: "Inviter URL not permitted" });
+    const { error } = res.json() as { error: string };
+    expect(error).toMatch(/^Inviter URL not permitted: .*POUTINE_ALLOW_PRIVATE_PEER_URLS=1/);
     expect(canary.hits).toEqual([]);
     const row = hubA.app.db.prepare("SELECT id FROM instances WHERE id = 'hub-b'").get();
     expect(row).toBeUndefined();

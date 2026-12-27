@@ -110,6 +110,8 @@ Tailscale, etc.). **Keep the same public URL** — point the existing hostname a
 the new host. Federation trust survives the move via the ed25519 key, but peers
 store this instance's URL in their own `instances` table (admitted via signed
 handshake — there is no peer config file to edit; see `docs/federation-api.md`).
+If the new host puts the hubs on a LAN or VPN, see README "Connecting hubs"
+(`POUTINE_ALLOW_PRIVATE_PEER_URLS`).
 If the URL must change, peers will keep addressing the old one until it is
 propagated, which in practice means re-admitting via the invitation flow.
 

@@ -23,7 +23,10 @@ export type PeerFetchInit = Omit<RequestInit, "redirect">;
 
 export class PeerAddressError extends Error {
   constructor(host: string) {
-    super(`Peer host ${host} resolves to a non-public address`);
+    super(
+      `Peer host ${host} resolves to a non-public address ` +
+        "(for a LAN or VPN cluster, set POUTINE_ALLOW_PRIVATE_PEER_URLS=1)",
+    );
     this.name = "PeerAddressError";
   }
 }

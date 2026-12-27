@@ -11,7 +11,7 @@ import { FanartTvClient } from "./fanarttv.js";
 import type { PeerRegistry, Peer } from "../federation/peers.js";
 import type { FederationFetcher } from "../library/sync-peer.js";
 import { USER_AGENT } from "../version.js";
-import { peerFetch } from "../federation/peer-fetch.js";
+import { peerFetch, PeerAddressError } from "../federation/peer-fetch.js";
 
 const POLL_INTERVAL_MS = 30_000;
 
@@ -238,7 +238,12 @@ export class AutoSyncService {
         )
         .run(peer.id);
       return true;
-    } catch {
+    } catch (err) {
+      // Ordinary downtime is not worth a line per poll; a refused address is a
+      // configuration problem that never clears by itself.
+      if (err instanceof PeerAddressError) {
+        this.log.error(`AutoSync peer ${peer.id} refused: ${err.message}`);
+      }
       this.markOffline(peer.id);
       return false;
     } finally {

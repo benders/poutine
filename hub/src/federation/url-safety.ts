@@ -19,6 +19,10 @@ export interface UrlSafetyResult {
   reason?: string;
 }
 
+/** Names the setting: this is what an operator building a LAN mesh hits first. */
+const NON_PUBLIC_REASON =
+  "URL resolves to a non-public address (for a LAN or VPN cluster, set POUTINE_ALLOW_PRIVATE_PEER_URLS=1)";
+
 /** Whether peers at private addresses are allowed (dev, tests, LAN meshes). */
 export function allowPrivatePeers(): boolean {
   if (process.env.POUTINE_ALLOW_PRIVATE_PEER_URLS === "1") return true;
@@ -101,7 +105,7 @@ export async function checkPeerUrlSafe(
   // Literal IPs: classify directly.
   if (isIP(host) !== 0) {
     return isPrivateAddress(host)
-      ? { ok: false, reason: "URL resolves to a non-public address" }
+      ? { ok: false, reason: NON_PUBLIC_REASON }
       : { ok: true };
   }
 
@@ -119,7 +123,7 @@ export async function checkPeerUrlSafe(
   }
   for (const a of addrs) {
     if (isPrivateAddress(a.address)) {
-      return { ok: false, reason: "URL resolves to a non-public address" };
+      return { ok: false, reason: NON_PUBLIC_REASON };
     }
   }
   return { ok: true };

@@ -15,10 +15,25 @@ Serves on `http://localhost:3000` (or `POUTINE_HOST_PORT`). SQLite and cover-art
 
 3. `docker compose up`. (Use `docker compose up --build` to build from source.) Navidrome scans on startup; the hub's `AutoSyncService` picks up the scan and populates the unified library.
 4. Log in to `http://localhost:3000/` with the Poutine Owner credentials that you set.
-5. To federate with a peer, use the **invite** flow from the admin UI (`/admin` → Peers → "Generate invite"). Send the resulting blob to the other operator out-of-band; they paste it on their hub's "Accept invite" form. Once admitted, every other peer in the cluster discovers the new member automatically on the next sync round (gossip). No file edits, no SIGHUP required.
+5. To federate with a peer, first read [Connecting hubs](#connecting-hubs), then use the **invite** flow from the admin UI (`/admin` → Peers → "Generate invite"). Send the resulting blob to the other operator out-of-band; they paste it on their hub's "Accept invite" form. Once admitted, every other peer in the cluster discovers the new member automatically on the next sync round (gossip). No file edits, no SIGHUP required.
 6. Your own public key can be found in hub startup logs (`"publicKey":"ed25519:fooBARbaz==","msg":"Poutine instance public key — share with peers"`) or on the Settings page of the running app.
 
 Full env var list: [docs/hub-internals.md#environment-variables](docs/hub-internals.md#environment-variables).
+
+### Connecting hubs
+
+Every hub in a cluster must be able to reach every other hub at the URL given in the invite form ("This hub's public URL").
+
+| Your cluster                                                                                                   | What to do                                                                                          |
+|----------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
+| Hubs have public hostnames                                                                                     | Use the final `https://` URL. Redirects are not followed                                            |
+| Hubs reach each other over a LAN, a VPN (Tailscale, WireGuard) or local DNS that returns private addresses     | Set `POUTINE_ALLOW_PRIVATE_PEER_URLS=1` in `.env` on **every** hub, then `docker compose up -d hub` |
+
+By default a hub refuses to connect to a peer at a private, loopback or link-local address (`10.x`, `172.16–31.x`, `192.168.x`, `100.64–127.x`, `fd…`), so that a peer cannot steer it at machines inside your network. The address is checked on every connection, not only when the peer joins. What matters is what the peer's hostname resolves to **from your hub**, so split-horizon DNS counts as private.
+
+Symptoms of a missing setting: accepting an invite fails with "Inviter URL not permitted" or "Invitee URL not permitted", or a peer that used to work shows as offline and the hub log says `resolves to a non-public address`.
+
+Turning the setting on removes that protection for all peers. Leave it unset if every peer is public.
 
 ## Local development (without Docker)
 
@@ -76,7 +91,7 @@ Running containers use the compiled image, not live source — rebuild is requir
 
 #### Upgrading to 0.6.3 — peers on private addresses
 
-Hubs now refuse to connect to a peer whose hostname resolves to a private address. If your peers reach each other over a LAN, a VPN or split-horizon DNS, set `POUTINE_ALLOW_PRIVATE_PEER_URLS=1` on each hub; otherwise those peers show as offline.
+Hubs now check a peer's address on every connection, so a peer on a LAN, a VPN or split-horizon DNS goes offline after the upgrade, even if it was admitted long ago. Set `POUTINE_ALLOW_PRIVATE_PEER_URLS=1` on every hub in such a cluster. See [Connecting hubs](#connecting-hubs).
 
 #### Updating Navidrome
 

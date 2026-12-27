@@ -997,7 +997,8 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
           { inviterUrl: signed.payload.inviter_url, reason: inviterUrlSafe.reason },
           "Rejecting accept: inviter URL failed SSRF check",
         );
-        return reply.code(400).send({ error: "Inviter URL not permitted" });
+        // Owner-only route, and the reason is our own text: safe to return.
+        return reply.code(400).send({ error: `Inviter URL not permitted: ${inviterUrlSafe.reason}` });
       }
 
       // #244 re-admission, invitee side: if WE have tombstoned the inviter,

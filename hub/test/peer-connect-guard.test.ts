@@ -11,6 +11,10 @@ import {
   createPeerFetch,
   PeerAddressError,
 } from "../src/federation/peer-fetch.js";
+import Database from "better-sqlite3";
+import { AutoSyncService } from "../src/services/auto-sync.js";
+import type { Config } from "../src/config.js";
+import type { Peer } from "../src/federation/peers.js";
 import { checkPeerUrlSafe, isPrivateAddress } from "../src/federation/url-safety.js";
 
 let server: http.Server;
@@ -111,6 +115,24 @@ describe("peerFetch in production", () => {
     vi.stubEnv("POUTINE_ALLOW_PRIVATE_PEER_URLS", "1");
     const res = await createPeerFetch(fakeDns(() => ["127.0.0.1"]))(`http://peer.example:${port}/lan`);
     expect(res.status).toBe(200);
+  });
+});
+
+describe("auto-sync health check", () => {
+  it("marks the peer offline and logs which setting allows it", async () => {
+    production();
+    const db = new Database(":memory:");
+    db.exec("CREATE TABLE instances (id TEXT, status TEXT, last_seen TEXT, updated_at TEXT)");
+    db.exec("INSERT INTO instances (id, status) VALUES ('lan', 'online')");
+    const error = vi.fn();
+    const svc = new AutoSyncService(db, {} as Config, { info: () => {}, error });
+    const alive = await (
+      svc as unknown as { peerHealthCheck(p: Peer): Promise<boolean> }
+    ).peerHealthCheck({ id: "lan", url: `http://127.0.0.1:${port}` } as Peer);
+    expect(alive).toBe(false);
+    expect(hits).toEqual([]);
+    expect(JSON.stringify(error.mock.calls)).toContain("POUTINE_ALLOW_PRIVATE_PEER_URLS=1");
+    expect(db.prepare("SELECT status FROM instances").get()).toEqual({ status: "offline" });
   });
 });
 
