@@ -74,6 +74,10 @@ pnpm hub:up
 
 Running containers use the compiled image, not live source — rebuild is required after any code change. `pnpm hub:up` passes `GIT_SHA` so `/api/health` reports the commit as `gitSha`; a bare `docker compose build` reports `gitSha: null`. Check what's deployed with `curl -s <hub-url>/api/health`.
 
+#### Upgrading to 0.6.3 — peers on private addresses
+
+Hubs now refuse to connect to a peer whose hostname resolves to a private address. If your peers reach each other over a LAN, a VPN or split-horizon DNS, set `POUTINE_ALLOW_PRIVATE_PEER_URLS=1` on each hub; otherwise those peers show as offline.
+
 #### Updating Navidrome
 
 The Navidrome release is pinned in `docker-compose.yml` and bumped by Dependabot PRs. `pnpm hub:up` does not pull it. After pulling a bump:
