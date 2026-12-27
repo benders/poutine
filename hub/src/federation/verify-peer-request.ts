@@ -52,7 +52,7 @@ export class ReplayGuard {
     // Insertion order is close to expiry order, so dropping from the front is
     // enough to keep the map near its live size.
     for (const [old, expiry] of nonces) {
-      if (expiry > now && nonces.size < this.maxPerPeer) break;
+      if (expiry >= now && nonces.size < this.maxPerPeer) break;
       nonces.delete(old);
     }
     nonces.set(nonce, expiresAt);
