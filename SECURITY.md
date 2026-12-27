@@ -248,6 +248,9 @@ they share the same heuristic.
 
 ### M4 — Plaintext password in login response + localStorage
 
+> **Status: fixed (#338).** The SPA gets a revocable, expiring secret that works
+> on `/rest/*` only: `docs/authentication.md` ("Subsonic session secret").
+
 `/admin/login` returns `{ …, password }` — documented and deliberate, because the
 Subsonic protocol authenticates by raw password and the SPA must compute `t+s`
 client-side. The SPA persists it in `localStorage`
@@ -304,6 +307,8 @@ upstream failures. Residual, documented-accepted risks:
 limits. (Single-container milestone #246 may absorb this.)
 
 ### M8 — No security headers
+
+> **Status: fixed (#338).** `hub/src/util/security-headers.ts`.
 
 No CSP, `X-Content-Type-Options`, `Referrer-Policy`, or `X-Frame-Options` on the
 SPA or API responses; no CSP `<meta>` in `index.html`. With M4 (password in

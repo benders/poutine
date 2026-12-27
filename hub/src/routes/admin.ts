@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from "fastify";
-import { verifyPassword, setPassword, getStoredPassword } from "../auth/passwords.js";
+import { verifyPassword, setPassword } from "../auth/passwords.js";
 import { verifyRefreshToken } from "../auth/jwt.js";
 import {
   issueSession,
@@ -238,22 +238,12 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       // them via `requireOwner` on every other endpoint.
       const isAdmin = user.is_admin === 1;
 
-      const accessToken = await issueSession(request, reply, {
+      const session = await issueSession(request, reply, {
         id: user.id,
+        username: user.username,
         tokenVersion: user.token_version,
       });
-
-      // Return the plaintext password to the SPA so it can authenticate
-      // /rest/* via Subsonic u+t+s. The SPA stashes these in localStorage.
-      // See docs/authentication.md.
-      const plaintext = getStoredPassword(user.password_enc, app.passwordKey);
-      return {
-        user: { id: user.id, username: user.username, isAdmin },
-        accessToken,
-        subsonicCredentials: plaintext
-          ? { username: user.username, password: plaintext }
-          : null,
-      };
+      return { user: { id: user.id, username: user.username, isAdmin }, ...session };
     },
   );
 
@@ -269,8 +259,8 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         app.config,
       );
       const user = app.db
-        .prepare("SELECT id, token_version FROM users WHERE id = ?")
-        .get(userId) as { id: string; token_version: number } | undefined;
+        .prepare("SELECT id, username, token_version FROM users WHERE id = ?")
+        .get(userId) as { id: string; username: string; token_version: number } | undefined;
       if (!user) {
         clearRefreshCookie(reply);
         return reply.code(401).send({ error: "User not found" });
@@ -279,11 +269,11 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       if (user.token_version !== tokenVersion) {
         throw new Error("Token version mismatch");
       }
-      const accessToken = await issueSession(request, reply, {
+      return await issueSession(request, reply, {
         id: user.id,
+        username: user.username,
         tokenVersion: user.token_version,
       });
-      return { accessToken };
     } catch {
       clearRefreshCookie(reply);
       return reply.code(401).send({ error: "Invalid or expired refresh token" });
@@ -422,7 +412,7 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
       // fresh cookies under the new version. Their other sessions are gone,
       // and the SPA's stale bearer token recovers through /admin/refresh.
       if (id === request.userId) {
-        await issueSession(request, reply, { id, tokenVersion });
+        await issueSession(request, reply, { id, username: target.user.username, tokenVersion });
       }
 
       return reply.code(204).send();

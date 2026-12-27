@@ -47,3 +47,48 @@ describe("logout", () => {
     expect(localStorage.length).toBe(0);
   });
 });
+
+describe("replaceStoredPassword (#338)", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    localStorage.setItem("accessToken", "t");
+    localStorage.setItem("subsonicUser", "alice");
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("swaps a stored account password for a session secret", async () => {
+    localStorage.setItem("subsonicPass", "real-password");
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        accessToken: "fresh",
+        subsonicCredentials: { username: "alice", password: "pss1.x" },
+      }),
+    );
+    const { replaceStoredPassword, getSubsonicCreds } = await import("./api");
+    const done = replaceStoredPassword();
+    expect(localStorage.getItem("subsonicPass")).toBeNull(); // before any reply
+    await done;
+    expect(localStorage.getItem("subsonicPass")).toBe("pss1.x");
+    expect(getSubsonicCreds()?.password).toBe("pss1.x");
+  });
+
+  it("leaves nothing in storage when the refresh fails", async () => {
+    localStorage.setItem("subsonicPass", "real-password");
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    const { replaceStoredPassword } = await import("./api");
+    await replaceStoredPassword();
+    expect(localStorage.getItem("subsonicPass")).toBeNull();
+  });
+
+  it("does nothing when a session secret is already stored", async () => {
+    localStorage.setItem("subsonicPass", "pss1.x");
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const { replaceStoredPassword } = await import("./api");
+    await replaceStoredPassword();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

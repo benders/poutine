@@ -83,11 +83,12 @@ describe("admin — login", () => {
     expect(body.user.isAdmin).toBe(true);
     expect(typeof body.accessToken).toBe("string");
     expect(body.accessToken.length).toBeGreaterThan(0);
-    // SPA needs the plaintext password to compute u+t+s for /rest/* (#106)
+    // A session secret for /rest/*, never the account password (#338).
     expect(body.subsonicCredentials).toEqual({
       username: "owner",
-      password: "adminpass",
+      password: expect.stringMatching(/^pss1\./),
     });
+    expect(res.body).not.toContain("adminpass");
   });
 
   it("wrong password → 401", async () => {

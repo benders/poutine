@@ -16,7 +16,7 @@
 
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
-import { setPassword, getStoredPassword } from "../auth/passwords.js";
+import { setPassword } from "../auth/passwords.js";
 import { issueSession } from "../auth/session.js";
 import { WindowCounter, clientAddress } from "../auth/rate-limit.js";
 import {
@@ -172,18 +172,14 @@ export const inviteRoutes: FastifyPluginAsync = async (app) => {
       const isAdmin = claimed.is_admin === 1;
       app.log.info({ userId, username: name, isAdmin }, "User created via invite");
 
-      const accessToken = await issueSession(request, reply, {
+      const session = await issueSession(request, reply, {
         id: userId,
+        username: name,
         tokenVersion: 0,
       });
-
-      const plaintext = getStoredPassword(enc, app.passwordKey);
       return reply.code(201).send({
         user: { id: userId, username: name, isAdmin },
-        accessToken,
-        subsonicCredentials: plaintext
-          ? { username: name, password: plaintext }
-          : null,
+        ...session,
       });
     },
   );

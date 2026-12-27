@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type Database from "better-sqlite3";
 import { decodeJwt } from "jose";
 import { createAccessToken, createRefreshToken } from "./jwt.js";
+import { currentSessionSecret } from "./subsonic-session.js";
 
 /**
  * Session cookie issuance and revocation (#315). Every place that signs a user
@@ -35,13 +36,19 @@ function secondsUntilExpiry(token: string): number {
   return Math.max(0, exp - Math.floor(Date.now() / 1000));
 }
 
-/** Mint an access + refresh pair, set both cookies, return the access token. */
+export interface IssuedSession {
+  accessToken: string;
+  /** For /rest/*. `password` is a session secret, never the account password. */
+  subsonicCredentials: { username: string; password: string };
+}
+
+/** Mint an access + refresh pair, set both cookies, return what the SPA keeps. */
 export async function issueSession(
   request: FastifyRequest,
   reply: FastifyReply,
-  user: { id: string; tokenVersion: number },
-): Promise<string> {
-  const { config } = request.server;
+  user: { id: string; username: string; tokenVersion: number },
+): Promise<IssuedSession> {
+  const { config, passwordKey } = request.server;
   const accessToken = await createAccessToken(user.id, config, user.tokenVersion);
   const refreshToken = await createRefreshToken(user.id, config, user.tokenVersion);
   const base = {
@@ -59,7 +66,13 @@ export async function issueSession(
     path: REFRESH_PATH,
     maxAge: secondsUntilExpiry(refreshToken),
   });
-  return accessToken;
+  return {
+    accessToken,
+    subsonicCredentials: {
+      username: user.username,
+      password: currentSessionSecret(passwordKey, user),
+    },
+  };
 }
 
 export function clearRefreshCookie(reply: FastifyReply): void {

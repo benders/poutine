@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { isAuthErrorCode, getArtists, downloadUrl, SubsonicError } from "./subsonic";
-import { setSubsonicCreds } from "./api";
+import { getSubsonicCreds, setSubsonicCreds } from "./api";
 import { APP_VERSION } from "../version";
 
 // Subsonic auth-related error codes per OpenSubsonic spec. Codes 10/40/41/42/43/44
@@ -70,6 +70,29 @@ describe("subsonicFetch — redirect on auth error codes", () => {
       expect(replaceSpy).toHaveBeenCalledWith("/login");
     },
   );
+
+  it("renews an expired session secret and retries once instead of redirecting (#338)", async () => {
+    const passwordsTried: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/admin/refresh") {
+        return Response.json({
+          accessToken: "fresh",
+          subsonicCredentials: { username: "u", password: "pss1.new" },
+        });
+      }
+      passwordsTried.push(getSubsonicCreds()!.password);
+      return Response.json({
+        "subsonic-response":
+          passwordsTried.length === 1
+            ? { status: "failed", error: { code: 40, message: "x" } }
+            : { status: "ok", artists: { index: [] } },
+      });
+    });
+    await getArtists();
+    expect(passwordsTried).toEqual(["p", "pss1.new"]);
+    expect(replaceSpy).not.toHaveBeenCalled();
+  });
 
   it("redirects on code 10 (missing parameter — implies creds absent)", async () => {
     mockSubsonicError(10);

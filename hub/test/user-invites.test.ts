@@ -332,7 +332,7 @@ describe("user invites — redemption", () => {
     expect(body.accessToken).toBeTruthy();
     expect(body.subsonicCredentials).toEqual({
       username: "dana",
-      password: "hunter2hunter2",
+      password: expect.stringMatching(/^pss1\./),
     });
     const cookies = res.cookies.map((c) => c.name);
     expect(cookies).toContain("access_token");

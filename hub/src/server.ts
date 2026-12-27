@@ -64,6 +64,7 @@ import type { SubsonicCallEvent } from "./adapters/subsonic.js";
 import type { createFederationFetcher as FetcherFactory } from "./federation/sign-request.js";
 import type { DestinationStream } from "pino";
 import { redactingLoggerOptions } from "./util/redact-url.js";
+import { registerSecurityHeaders } from "./util/security-headers.js";
 
 // Extend Fastify instance type
 declare module "fastify" {
@@ -455,6 +456,8 @@ export async function buildApp(
   //   unless the operator lists origins in CORS_ALLOWED_ORIGINS. Never
   //   reflect an arbitrary Origin alongside `Allow-Credentials`.
   const corsAllowedOrigins = config.corsAllowedOrigins;
+  registerSecurityHeaders(app);
+
   await app.register(cors, {
     delegator: (request, callback) => {
       const path = request.url.split("?")[0];
