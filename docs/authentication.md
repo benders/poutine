@@ -53,15 +53,26 @@ No query-string source: a JWT in a URL lands in access logs, history and Referer
 1. Refuses with `429` + `Retry-After` if this (client address, username) is locked out — see "Failed-password throttle".
 2. Looks up user, verifies password by AES-decrypting `password_enc` and constant-time comparing. An unknown username decrypts a decoy (`app.decoyPasswordEnc`), so it costs the same as a wrong password. Subsonic `u+p` / `u+t+s` does the same.
 3. Creates access + refresh JWTs, sets both httpOnly cookies.
-4. Returns `{ user, accessToken, subsonicCredentials: { username, password } | null }`.
+4. Returns `{ user, accessToken, subsonicCredentials: { username, password } }`. `password` is a session secret (below), never the account password.
 
 Both admin and non-admin users can log in (#232). The returned `user.isAdmin` lets the SPA hide admin-only nav; admin-only routes (`requireOwner` preHandler) still 403 non-admin sessions. `GET /admin/me` and `POST /admin/refresh` accept any logged-in user.
 
 The body's `accessToken` goes into `localStorage` for `Authorization` header use on `/admin/*`. The body's `subsonicCredentials` are stashed in `localStorage` as `subsonicUser` / `subsonicPass` and used to compute Subsonic `u+t+s` per request — the SPA never sends a JWT to `/rest/*`.
 
+### Subsonic session secret (#338)
+
+`hub/src/auth/subsonic-session.ts`. The SPA's credential for `/rest/*`, used as the password in `u+t+s`. `pss1.` + HMAC-SHA256 under the password key, over user id, `token_version` and a 7-day period number. Nothing is stored.
+
+- Valid on `/rest/*` only; `POST /admin/login` refuses it.
+- Accepted during its period and the next, so for 7–14 days. Login, refresh and invite redemption return the current one (`issueSession`).
+- Revoked with the user's JWTs by any `token_version` bump: logout, password change, admin-status change.
+- A request with an expired or revoked secret gets error 40 but does not count towards the failed-password throttle, so a forgotten tab cannot lock its user out.
+- Third-party clients keep using the account password.
+- SPAs from before 0.6.3 stored the account password in `subsonicPass`. `replaceStoredPassword()` removes it at startup and refreshes to get a secret.
+
 ### Token refresh
 
-`POST /admin/refresh` — no preHandler. Reads only the `refresh_token` cookie. Verifies type + token version → mints both tokens under the same version → sets new cookies. On failure: clears the refresh cookie, returns 401.
+`POST /admin/refresh` — no preHandler. Reads only the `refresh_token` cookie. Verifies type + token version → mints both tokens under the same version → sets new cookies → returns `{ accessToken, subsonicCredentials }`. On failure: clears the refresh cookie, returns 401.
 
 Rotation does not invalidate the *previous* refresh token on its own — there is no per-session state. It dies at expiry or at the next version bump.
 
@@ -71,7 +82,7 @@ Rotation does not invalidate the *previous* refresh token on its own — there i
 
 ### Password update
 
-`PUT /api/admin/hub/users/:id/password` (admin-only) with `{ password }`. Re-encrypts via `setPassword` and updates `users.password_enc`. Returns 204. Validates `password.length >= 8`. The write bumps the target's `token_version`, revoking all their sessions (#315). An admin can target their own id; the response then re-issues session cookies under the new version, so that browser stays signed in (its stale bearer token recovers through `/admin/refresh`) while the admin's other sessions end. The `subsonicCredentials` cached in `localStorage` are still stale — the admin must log out and back in to refresh them.
+`PUT /api/admin/hub/users/:id/password` (admin-only) with `{ password }`. Re-encrypts via `setPassword` and updates `users.password_enc`. Returns 204. Validates `password.length >= 8`. The write bumps the target's `token_version`, revoking all their sessions (#315). An admin can target their own id; the response then re-issues session cookies under the new version, so that browser stays signed in (its stale bearer token recovers through `/admin/refresh`) while the admin's other sessions end. `subsonicFetch` recovers the same way.
 
 ### Admin status and user deletion (#274)
 
@@ -147,7 +158,7 @@ Redeem creates the account and signs the invitee straight in, so the SPA reuses 
 1. `u`+`p` — username + plaintext password (also accepts `enc:<hex>`-encoded password — Subsonic client convention).
 2. `u`+`t`+`s` — username + `md5(password + salt)` token + per-request salt. Server decrypts the stored password, recomputes the token, constant-time compares. Tokens are 32 hex chars.
 
-Either form authenticates a user identically. Unknown user and bad credentials both surface as Subsonic error 40 (no enumeration hint).
+The password is the account password or the SPA's session secret. Either form authenticates a user identically. Unknown user and bad credentials both surface as Subsonic error 40 (no enumeration hint).
 
 ## Failed-password throttle (#315)
 
@@ -217,7 +228,7 @@ In-process Subsonic auth path used by `HubSubsonicCaller` (`hub/src/services/hub
 - **`apiFetch()`** attaches `Authorization: Bearer` from `localStorage` to every `/admin/*` call.
 - **`subsonicFetch()`** (`frontend/src/lib/subsonic.ts`) reads `subsonicUser` / `subsonicPass` from `localStorage`, generates a fresh 8-byte hex salt per call, computes `md5(password + salt)` via `js-md5`, and appends `u`/`t`/`s`/`v`/`c`/`f=json` to the request.
 - **`streamUrl()` / `artUrl()`** embed `u+t+s` directly in the URL. Salt is fresh per render, so URLs cannot be replayed at scale.
-- **Silent refresh:** still applies on `/admin/*` (JWT). On 401, `apiFetch` calls `attemptRefresh()` (deduped via module-level `refreshPromise`). On `/rest/*`, there is no refresh — `u+t+s` doesn't expire, so any 401 redirects to `/login`.
+- **Silent refresh:** still applies on `/admin/*` (JWT). On 401, `apiFetch` calls `attemptRefresh()` (deduped via module-level `refreshPromise`). `subsonicFetch` does the same on a Subsonic auth error, since the refresh also returns a new session secret; it redirects to `/login` only if that fails.
 - **No authenticated fetches from `/login`.** The login route must not trigger any `apiFetch`/`subsonicFetch` calls — a 401 from the login route is the classic infinite-redirect loop. Hooks or components that fire authenticated requests on mount (e.g. `useDocumentTitle`) must live inside the authenticated tree (`AppLayout`), not in the top-level `App`. The 401 redirect in `apiFetch` is also guarded against self-redirect when already on `/login`.
 
 ## Owner seeding

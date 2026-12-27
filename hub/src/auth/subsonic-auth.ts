@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { FastifyRequest, FastifyReply } from "fastify";
-import { verifyPassword, getStoredPassword } from "./passwords.js";
+import { getStoredPassword } from "./passwords.js";
+import { constantTimeEqual } from "./password-crypto.js";
+import { isLiveSessionSecret, isRetiredSessionSecret } from "./subsonic-session.js";
 import { sendSubsonicError, sendBinaryError, decodeId } from "../routes/subsonic-response.js";
 import { verifyCastToken } from "../services/cast-tokens.js";
 import { clientAddress } from "./rate-limit.js";
@@ -43,30 +45,17 @@ function readSubsonicCreds(query: Record<string, string>): SubsonicCreds {
   return { hasAny: false, username };
 }
 
-function verifySubsonicCreds(
-  creds: SubsonicCreds,
-  passwordEnc: string,
-  passwordKey: Buffer,
-): boolean {
-  if (creds.password !== undefined) {
-    return verifyPassword(passwordEnc, creds.password, passwordKey);
-  }
-  if (creds.token && creds.salt) {
-    // Subsonic spec requires salt ≥ 6 chars; reject short salts as
-    // defense-in-depth (real clients use ≥36 random chars).
-    if (creds.salt.length < 6) return false;
-    const stored = getStoredPassword(passwordEnc, passwordKey);
-    if (stored === null) return false;
-    const expected = crypto
-      .createHash("md5")
-      .update(stored + creds.salt)
-      .digest("hex");
-    const a = Buffer.from(expected, "utf8");
-    const b = Buffer.from(creds.token, "utf8");
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(a, b);
-  }
-  return false;
+/** Does what the client sent correspond to `secret`? */
+function credsMatch(creds: SubsonicCreds, secret: string): boolean {
+  if (creds.password !== undefined) return constantTimeEqual(secret, creds.password);
+  // Subsonic spec requires salt ≥ 6 chars; reject short salts as
+  // defense-in-depth (real clients use ≥36 random chars).
+  if (!creds.token || !creds.salt || creds.salt.length < 6) return false;
+  const expected = crypto
+    .createHash("md5")
+    .update(secret + creds.salt)
+    .digest("hex");
+  return constantTimeEqual(expected, creds.token);
 }
 
 /**
@@ -133,41 +122,53 @@ function checkCreds(request: FastifyRequest, creds: SubsonicCreds): CredsOutcome
   const username = creds.username!;
   const retryAfter = throttle.blockedFor(address, username);
   if (retryAfter > 0) return { kind: "throttled", retryAfter };
-  const user = lookupAndVerify(request, creds);
-  if (!user) {
+  const result = lookupAndVerify(request, creds);
+  if (result === "retired") return { kind: "denied" };
+  if (!result) {
     throttle.recordFailure(address, username);
     return { kind: "denied" };
   }
   throttle.recordSuccess(address, username);
-  return { kind: "ok", user };
+  return { kind: "ok", user: result };
 }
 
 const THROTTLED_MESSAGE = "Too many failed attempts. Try again later.";
 
+/**
+ * Accepts the account password or the SPA's session secret. "retired" is a
+ * session secret that has expired or been revoked: refused, but not a guess.
+ */
 function lookupAndVerify(
   request: FastifyRequest,
   creds: SubsonicCreds,
-):
-  | { id: string; username: string; isAdmin: boolean }
-  | null {
+): { id: string; username: string; isAdmin: boolean } | "retired" | null {
   const app = request.server;
   const user = app.db
     .prepare(
-      "SELECT id, username, password_enc, is_admin FROM users WHERE username = ?",
+      "SELECT id, username, password_enc, is_admin, token_version FROM users WHERE username = ?",
     )
     .get(creds.username!) as
-    | { id: string; username: string; password_enc: string; is_admin: number }
+    | {
+        id: string;
+        username: string;
+        password_enc: string;
+        is_admin: number;
+        token_version: number;
+      }
     | undefined;
 
-  // Verify before looking at `user`: an unknown name must cost a decrypt too,
-  // or response time reveals which usernames exist (#315).
-  const valid = verifySubsonicCreds(
-    creds,
-    user?.password_enc || app.decoyPasswordEnc,
-    app.passwordKey,
-  );
-  if (!user || !valid) return null;
-  return { id: user.id, username: user.username, isAdmin: user.is_admin === 1 };
+  // Do all the work before looking at `user`: an unknown name must cost the
+  // same, or response time reveals which usernames exist (#315).
+  const stored = getStoredPassword(user?.password_enc || app.decoyPasswordEnc, app.passwordKey);
+  const matches = (secret: string) => credsMatch(creds, secret);
+  const passwordOk = stored !== null && matches(stored);
+  const session = { id: user?.id ?? "", tokenVersion: user?.token_version ?? 0 };
+  const sessionOk = isLiveSessionSecret(app.passwordKey, session, matches);
+  if (user && (passwordOk || sessionOk)) {
+    return { id: user.id, username: user.username, isAdmin: user.is_admin === 1 };
+  }
+  const retired = isRetiredSessionSecret(app.passwordKey, session, matches);
+  return user && retired ? "retired" : null;
 }
 
 export async function requireSubsonicAuth(

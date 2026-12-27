@@ -1,5 +1,5 @@
 import { md5 } from "js-md5";
-import { getSubsonicCreds, clearTokens } from "./api.js";
+import { attemptRefresh, getSubsonicCreds, clearTokens } from "./api.js";
 import { APP_VERSION } from "../version.js";
 
 const SUBSONIC_VERSION = "1.16.1";
@@ -278,7 +278,11 @@ function parseSong(raw: RawSong): SubsonicSong {
 async function subsonicFetch<T>(
   endpoint: string,
   extra?: Record<string, string>,
+  retry = true,
 ): Promise<T> {
+  // The stored secret expires; the refresh cookie buys a new one.
+  const renewed = async () => retry && Boolean(await attemptRefresh());
+
   const params = authParams();
   if (!params) {
     // No stored Subsonic creds — typically the upgrade path from a
@@ -297,6 +301,7 @@ async function subsonicFetch<T>(
   const res = await fetch(`/rest/${endpoint}?${params}`);
   if (!res.ok) {
     if (res.status === 401) {
+      if (await renewed()) return subsonicFetch<T>(endpoint, extra, false);
       redirectToLogin();
     }
     throw new SubsonicError(res.statusText);
@@ -306,6 +311,7 @@ async function subsonicFetch<T>(
   const sr = data["subsonic-response"];
   if (sr.status !== "ok") {
     if (isAuthErrorCode(sr.error?.code)) {
+      if (await renewed()) return subsonicFetch<T>(endpoint, extra, false);
       redirectToLogin();
     }
     throw new SubsonicError(

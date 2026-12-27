@@ -7,6 +7,9 @@ export interface SubsonicCreds {
   password: string;
 }
 
+/** Marks a session secret; see hub/src/auth/subsonic-session.ts. */
+const SESSION_SECRET_PREFIX = "pss1.";
+
 function readSubsonicCreds(): SubsonicCreds | null {
   const username = localStorage.getItem("subsonicUser");
   const password = localStorage.getItem("subsonicPass");
@@ -15,6 +18,17 @@ function readSubsonicCreds(): SubsonicCreds | null {
 }
 
 let subsonicCreds: SubsonicCreds | null = readSubsonicCreds();
+
+/**
+ * Versions before 0.6.3 stored the account password here (#338). Take it out
+ * of storage at once and swap it for a session secret; until that arrives
+ * this tab keeps using it from memory. Call once at startup.
+ */
+export async function replaceStoredPassword(): Promise<void> {
+  if (!subsonicCreds || subsonicCreds.password.startsWith(SESSION_SECRET_PREFIX)) return;
+  localStorage.removeItem("subsonicPass");
+  await attemptRefresh();
+}
 
 export function getSubsonicCreds(): SubsonicCreds | null {
   return subsonicCreds;
@@ -39,6 +53,7 @@ export async function attemptRefresh(): Promise<string | null> {
         if (!res.ok) return null;
         const data = await res.json();
         setToken(data.accessToken);
+        if (data.subsonicCredentials) setSubsonicCreds(data.subsonicCredentials);
         return data.accessToken as string;
       } catch {
         return null;
