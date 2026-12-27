@@ -9,7 +9,8 @@ import type { FastifyPluginAsync } from "fastify";
 import http from "node:http";
 import https from "node:https";
 import { pipeline } from "node:stream/promises";
-import { createRequirePeerAuth, MIN_FEDERATION_API_VERSION } from "../federation/peer-auth.js";
+import { createRequirePeerAuth } from "../federation/peer-auth.js";
+import { MIN_FEDERATION_API_VERSION } from "../federation/verify-peer-request.js";
 import {
   decodeInvitation,
   verifyInvitationSignature,
@@ -68,10 +69,7 @@ class HandshakeRefused extends Error {
 // ── Plugin ────────────────────────────────────────────────────────────────────
 
 export const federationRoutes: FastifyPluginAsync = async (app) => {
-  const requirePeerAuth = createRequirePeerAuth({
-    registry: app.peerRegistry,
-    db: app.db,
-  });
+  const requirePeerAuth = createRequirePeerAuth(app.verifyPeerRequest);
 
   // createFederationFetcher sends signed bodies as application/octet-stream.
   // Capture them as raw Buffers so requirePeerAuth can sha256(body) and the
@@ -315,6 +313,7 @@ export const federationRoutes: FastifyPluginAsync = async (app) => {
              inviter_url = excluded.inviter_url,
              inviter_public_key = excluded.inviter_public_key,
              lifecycle = 'active',
+             bound_signatures = 0,
              lifecycle_changed_at = datetime('now'),
              updated_at = datetime('now')
            WHERE instances.lifecycle = 'tombstoned'`,

@@ -23,6 +23,7 @@ import {
   encodeInvitation,
   decodeInvitation,
   verifyInvitationSignature,
+  isInvitationNonce,
   signInviteeProof,
 } from "../federation/invitations.js";
 import {
@@ -869,7 +870,7 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
       }
       app.db
         .prepare(
-          "UPDATE instances SET lifecycle = 'active', lifecycle_changed_at = datetime('now') WHERE id = ?",
+          "UPDATE instances SET lifecycle = 'active', bound_signatures = 0, lifecycle_changed_at = datetime('now') WHERE id = ?",
         )
         .run(peerId);
       app.peerRegistry.reload();
@@ -996,6 +997,11 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
         return reply.code(400).send({ error: verified.error });
       }
 
+      // We sign the nonce below, so it must be a nonce and nothing else.
+      if (!isInvitationNonce(signed.payload.nonce)) {
+        return reply.code(400).send({ error: "Invalid invitation" });
+      }
+
       // Defend against the inviter's id colliding with ours.
       if (signed.payload.inviter_id === app.peerRegistry.instanceId) {
         return reply
@@ -1118,6 +1124,7 @@ export const hubAdminRoutes: FastifyPluginAsync = async (app) => {
                url = excluded.url,
                status = 'online',
                public_key = excluded.public_key,
+               bound_signatures = 0,
                invitation_payload = excluded.invitation_payload,
                invitation_signature = excluded.invitation_signature,
                inviter_id = excluded.inviter_id,

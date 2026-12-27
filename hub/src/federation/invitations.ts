@@ -159,6 +159,15 @@ export function verifyInvitationSignature(
 }
 
 /**
+ * Every hub since v5 issues UUID nonces. The invitee signs the nonce with its
+ * federation key, so any other string is refused: an inviter could otherwise
+ * have it sign text of the inviter's choosing.
+ */
+export function isInvitationNonce(nonce: string): boolean {
+  return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce);
+}
+
+/**
  * The invitee proves ownership of its claimed Ed25519 public key by signing
  * the invitation nonce with its private key. The inviter checks this during
  * the handshake to defend against a leaked invitation being redeemed by a
@@ -168,6 +177,7 @@ export function signInviteeProof(
   privateKey: KeyObject,
   nonce: string,
 ): string {
+  if (!isInvitationNonce(nonce)) throw new Error("Refusing to sign a malformed invitation nonce");
   return signRequest(privateKey, Buffer.from(nonce, "utf8"));
 }
 

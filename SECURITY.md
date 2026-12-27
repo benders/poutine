@@ -282,8 +282,9 @@ upstream failures. Residual, documented-accepted risks:
 - **Any admitted hub can evict any other** (no quorum). One compromised hub can
   disrupt the whole mesh. Tracked in #153/#244 (gossip rate limiting,
   transitive trust).
-- **No nonce** — a signed request is replayable within the 5-minute window.
-  Moot for read-only endpoints; relevant if the contract grows mutations.
+- ~~**No nonce** — a signed request is replayable within the 5-minute window.~~
+  Fixed in federation v9: signatures name their receiver and work once. Peers
+  still below v9 keep the old exposure until they upgrade.
 - ~~**DNS rebinding** between the handshake's SSRF check and later fetches.~~
   Fixed (#334): every outbound peer connection checks the address it connects to.
 - Untrusted **catalog data** (artist/album names, genres) from peers flows into

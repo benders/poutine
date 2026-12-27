@@ -115,7 +115,7 @@ describe("invitations", () => {
         loadOrCreatePrivateKey(inviteeKey);
       const { publicKeyBase64: pubOther } = loadOrCreatePrivateKey(otherKey);
 
-      const nonce = "abc-123";
+      const nonce = "3f0c9c1e-6a57-4d1b-9a43-0d5a8e2b7c11";
       const proof = signInviteeProof(pkInvitee, nonce);
 
       expect(verifyInviteeProof(`ed25519:${pubInvitee}`, nonce, proof)).toBe(true);

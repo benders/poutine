@@ -24,7 +24,7 @@ Peers report both versions through `/api/health`, which `GET /api/admin/hub/peer
 
 | Field                              | Value                                          |
 |------------------------------------|------------------------------------------------|
-| Protocol (`Poutine-Api-Version`)   | `8`                                            |
+| Protocol (`Poutine-Api-Version`)   | `9`                                            |
 | Application (`User-Agent`)         | `Poutine/<APP_VERSION>` — see `hub/src/version.ts` |
 
 The minimum accepted protocol version is **5**. Peers below the floor are
@@ -39,33 +39,52 @@ Every request to a `/federation/*` endpoint must be signed with the sender's Ed2
 
 ### Signing headers
 
-| Header                | Description                                                   |
-|-----------------------|---------------------------------------------------------------|
-| `x-poutine-instance`  | Sender's instance ID (must match a registered peer)           |
-| `x-poutine-user`      | Username the sender is acting on behalf of                    |
-| `x-poutine-timestamp` | Unix epoch milliseconds as a decimal string                   |
-| `x-poutine-signature` | Base64-encoded Ed25519 signature over the canonical payload   |
+| Header                   | Since | Description                                                                        |
+|--------------------------|-------|------------------------------------------------------------------------------------|
+| `x-poutine-instance`     | v1    | Sender's instance ID (must match a registered peer)                                |
+| `x-poutine-user`         | v1    | Username the sender is acting on behalf of. Asserted, not verified: attribution only |
+| `x-poutine-timestamp`    | v1    | Unix epoch milliseconds as a decimal string                                        |
+| `x-poutine-nonce`        | v9    | Unique per request; 16–64 characters of `A-Z a-z 0-9 _ -`                          |
+| `x-poutine-signature-v9` | v9    | Base64 Ed25519 signature over the v9 payload                                       |
+| `x-poutine-signature`    | v1    | Base64 Ed25519 signature over the legacy payload                                   |
 
-### Canonical signing payload
+A v9 sender sends both signatures to every peer. Peers below v9 ignore the headers they don't know. The legacy one goes away when the floor reaches 9.
+
+### Canonical signing payloads
+
+v9:
+
+```
+poutine-request/v9\nMETHOD\nPATH\nBODY_HASH\nTIMESTAMP\nINSTANCE_ID\nUSER_ASSERTION\nAUDIENCE\nNONCE
+```
+
+Legacy:
 
 ```
 METHOD\nPATH\nBODY_HASH\nTIMESTAMP\nINSTANCE_ID\nUSER_ASSERTION
 ```
 
-Fields joined by `\n` (newline). `BODY_HASH` is the lowercase hex SHA-256 of the request body, or `-` for requests without a body. `PATH` is the full URL path including query string.
+Fields joined by `\n` (newline). `BODY_HASH` is the lowercase hex SHA-256 of the request body, or `-` for requests without a body. `PATH` is the full URL path including query string. `AUDIENCE` is the instance ID of the hub the request is sent to: the signature is worthless at any other hub.
 
-### Timestamp validation
+### Verification
 
-The receiver rejects requests whose `x-poutine-timestamp` differs from the server clock by more than **5 minutes**.
+One implementation, `createPeerVerifier` (`hub/src/federation/verify-peer-request.ts`), serves `/federation/*` and `/proxy/*`. In order:
+
+1. Headers present; timestamp within **5 minutes** of the server clock; any body is one the signature covers (raw bytes).
+2. Signature. If either v9 header is present the v9 payload applies, with the receiver's own ID as `AUDIENCE`; there is no fallback to the legacy signature.
+3. Replay. v9: the nonce must be new for this peer (remembered until its timestamp expires). Legacy: refused once the peer has ever sent a valid v9 signature (`instances.bound_signatures`), because a legacy signature may have been captured by another hub.
+4. Lifecycle, then version floor.
+5. Only now, database writes (`server_version`, `bound_signatures`).
+
+**Downgrading a hub below v9:** its peers keep refusing its legacy signatures. On each peer, disable and re-enable it (Admin → Hub → Peers), or re-invite it.
 
 ### Error responses
 
-| Status | Condition                               |
-|--------|-----------------------------------------|
-| `401`  | Missing or malformed signing headers    |
-| `401`  | Timestamp outside the 5-minute window   |
-| `401`  | Unknown peer instance ID                |
-| `401`  | Signature verification failure          |
+| Status | Condition                                                                                                              |
+|--------|------------------------------------------------------------------------------------------------------------------------|
+| `401`  | Missing signing headers                                                                                                |
+| `401`  | `Peer authentication failed` — unknown peer, bad signature, wrong audience, stale timestamp, replay. Cause is in the receiver's log only |
+| `403`  | Peer not `active`, or below the version floor                                                                          |
 
 All errors return `{ "error": "<message>" }`. The `Poutine-Api-Version` header is present even on 401 responses.
 
@@ -104,7 +123,7 @@ Peers join a cluster via signed invitations rather than shared config files. The
    { "invitation": "<base64>", "ourUrl": "https://b.example" }
    ```
 
-   Hub *B* checks `inviter_url` with the same public-address guard the inviter applies to the invitee (`checkPeerUrlSafe`; 400 `Inviter URL not permitted` otherwise), signs the invitation nonce with **its** Ed25519 key (proof of pubkey ownership) and POSTs the bundle to *A*'s `/federation/handshake`.
+   Hub *B* checks `inviter_url` with the same public-address guard the inviter applies to the invitee (`checkPeerUrlSafe`; 400 `Inviter URL not permitted` otherwise), signs the invitation nonce (which must be a UUID, so an inviter cannot obtain a signature over text of its choosing) with **its** Ed25519 key (proof of pubkey ownership) and POSTs the bundle to *A*'s `/federation/handshake`.
 
 3. **Admit.** *A* verifies (a) its own signature on the invitation, (b) *B*'s proof signature against *B*'s claimed public key, (c) the invitation row is unconsumed and unexpired, (d) `inviteeUrl` matches if specified, (e) *B*'s `/api/health` is reachable and reports `apiVersion >= 5`. On success, *A* inserts *B* into `instances` with full provenance (`invitation_payload`, `invitation_signature`, `inviter_*` columns) and marks the invitation consumed. *B* mirrors the same row locally for *A*.
 
@@ -206,7 +225,13 @@ All paths share `tombstoneVerdict` (`hub/src/federation/tombstones.ts`) and requ
 
 ## Changelog
 
-### Version 8 (current)
+### Version 9 (current)
+
+- **Added** `x-poutine-signature-v9` and `x-poutine-nonce`: the request signature now names its receiver and works once. See **Authentication**.
+- **Changed** 401 bodies to one uniform message.
+- **Backward-compatible both ways:** v9 senders still send the legacy signature; v9 receivers accept it from peers that have never used v9. **Floor unchanged:** `MIN_FEDERATION_API_VERSION = 5`.
+
+### Version 8
 
 - **Changed** `GET /federation/stream/:id` error semantics (#285): when the receiver's Navidrome answers with a Subsonic error envelope instead of audio, the receiver returns `404` (code 70, data not found) or `502` (any other code) with a JSON `{error}` body instead of relaying the envelope as a `200`, and records no `kind='proxy'` activity row.
 - **Backward-compatible both ways:** a v8 caller still detects a relayed envelope from a v5–v7 receiver by content-type; a pre-v8 caller gets a real HTTP error instead of XML bytes. **Floor unchanged:** `MIN_FEDERATION_API_VERSION = 5`.
@@ -263,7 +288,7 @@ Initial protocol version.
 - **Do not modify federation routes without updating this document and incrementing `FEDERATION_API_VERSION`** in `hub/src/version.ts`.
 - Ed25519 signing is exercised in `hub/test/federation-signing.test.ts` and `hub/test/proxy.test.ts`.
 - Signing helpers: `hub/src/federation/signing.ts`, `hub/src/federation/sign-request.ts`.
-- Peer auth middleware: `hub/src/federation/peer-auth.ts`.
+- Peer verification: `hub/src/federation/verify-peer-request.ts`; `hub/test/peer-request-auth.test.ts`. Thin middlewares: `hub/src/federation/peer-auth.ts`, `hub/src/proxy/auth.ts`.
 - **Peers must answer at their registered URL; redirects are not followed** (#317). Every outbound peer request (`/federation/*`, `/proxy/*`, `/api/health`, the handshake POST) uses `redirect: "error"`, so a 3xx counts as unreachable. A hub whose URL redirects (e.g. `http://` → `https://`) must be admitted with its final URL. Not a contract change — no endpoint in this contract answers with a 3xx, and the five `/proxy/rest/*` reads return Navidrome Subsonic bodies directly — so `FEDERATION_API_VERSION` is unchanged. Helper: `hub/src/federation/peer-fetch.ts`; tests: `hub/test/peer-redirect.test.ts`.
 - **Peers must resolve to public addresses, at every connection** (#334). `peerFetch` applies `checkPeerUrlSafe`'s address rule to the address each connection uses, so a hostname that later resolves to an internal address is unreachable. A mesh on private addresses (LAN, VPN, split-horizon DNS) needs `POUTINE_ALLOW_PRIVATE_PEER_URLS=1` on every hub, including for peers admitted before this rule. Receiver policy, no contract change. Tests: `hub/test/peer-connect-guard.test.ts`.
 - Peer registry: `hub/src/federation/peers.ts` (DB-backed, reads `instances`; SIGHUP triggers a snapshot refresh).

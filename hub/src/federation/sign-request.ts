@@ -1,5 +1,6 @@
-import type { KeyObject } from "node:crypto";
+import { randomUUID, type KeyObject } from "node:crypto";
 import {
+  canonicalBoundPayload,
   canonicalSigningPayload,
   sha256Hex,
   signRequest,
@@ -35,16 +36,22 @@ export function createFederationFetcher(deps: {
     const timestamp = String(Date.now());
     const bodyHash = opts.body ? sha256Hex(opts.body) : "-";
 
-    const payload = canonicalSigningPayload({
+    const fields = {
       method,
       path,
       bodyHash,
       timestamp,
       instanceId,
       userAssertion: opts.asUser,
-    });
-
-    const signature = signRequest(privateKey, payload);
+    };
+    const nonce = randomUUID();
+    // Both forms: peers below v9 read only the legacy one. It can go when
+    // MIN_FEDERATION_API_VERSION reaches 9.
+    const legacySignature = signRequest(privateKey, canonicalSigningPayload(fields));
+    const boundSignature = signRequest(
+      privateKey,
+      canonicalBoundPayload({ ...fields, audience: peer.id, nonce }),
+    );
 
     const headers: Record<string, string> = {
       ...opts.headers,
@@ -52,7 +59,9 @@ export function createFederationFetcher(deps: {
       "x-poutine-instance": instanceId,
       "x-poutine-user": opts.asUser,
       "x-poutine-timestamp": timestamp,
-      "x-poutine-signature": signature,
+      "x-poutine-signature": legacySignature,
+      "x-poutine-signature-v9": boundSignature,
+      "x-poutine-nonce": nonce,
       "poutine-api-version": String(FEDERATION_API_VERSION),
     };
 

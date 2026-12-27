@@ -23,6 +23,8 @@ export interface Peer {
   publicKey: KeyObject;
   publicKeySpec: string; // original "ed25519:<base64>" string for logging
   lifecycle: PeerLifecycle;
+  /** Has sent a v9 (receiver-bound) signature; legacy ones are now refused. */
+  boundSignatures: boolean;
 }
 
 export interface PeerRegistry {
@@ -37,6 +39,7 @@ interface InstanceRow {
   url: string;
   public_key: string;
   lifecycle: PeerLifecycle;
+  bound_signatures: number;
 }
 
 // Snapshot includes non-active peers on purpose — gossip provenance pinning
@@ -51,7 +54,7 @@ function buildSnapshot(
   const peers = new Map<string, Peer>();
   const rows = db
     .prepare(
-      "SELECT id, url, public_key, lifecycle FROM instances WHERE id != 'local' AND public_key IS NOT NULL",
+      "SELECT id, url, public_key, lifecycle, bound_signatures FROM instances WHERE id != 'local' AND public_key IS NOT NULL",
     )
     .all() as InstanceRow[];
 
@@ -72,6 +75,7 @@ function buildSnapshot(
       publicKey,
       publicKeySpec: row.public_key,
       lifecycle: row.lifecycle,
+      boundSignatures: row.bound_signatures === 1,
     });
   }
   return peers;

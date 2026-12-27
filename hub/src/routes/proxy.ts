@@ -14,7 +14,7 @@ import http from "node:http";
 import https from "node:https";
 import { pipeline } from "node:stream/promises";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import type { PeerRegistry } from "../federation/peers.js";
+import type { PeerVerifier } from "../federation/verify-peer-request.js";
 import { createRequireProxyAuth } from "../proxy/auth.js";
 import { FEDERATION_API_VERSION } from "../version.js";
 
@@ -138,14 +138,14 @@ const httpsAgent = new https.Agent({
 // ── Plugin ────────────────────────────────────────────────────────────────────
 
 interface ProxyRoutesOptions {
-  registry: PeerRegistry;
+  verifyPeerRequest: PeerVerifier;
 }
 
 export const proxyRoutes: FastifyPluginAsync<ProxyRoutesOptions> = async (
   app,
   opts,
 ) => {
-  const requireProxyAuth = createRequireProxyAuth({ registry: opts.registry });
+  const requireProxyAuth = createRequireProxyAuth(opts.verifyPeerRequest);
 
   // Every method and path lands here so the refusals are explicit (405 / 404 /
   // 400) rather than left to the router; only allowlisted GETs get past

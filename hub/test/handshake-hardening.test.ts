@@ -22,7 +22,7 @@ import {
   tombstoneVerdict,
 } from "../src/federation/tombstones.js";
 import { ingestGossipEntry, ingestGossipTombstone } from "../src/federation/gossip.js";
-import { MIN_FEDERATION_API_VERSION } from "../src/federation/peer-auth.js";
+import { MIN_FEDERATION_API_VERSION } from "../src/federation/verify-peer-request.js";
 import { HANDSHAKES_PER_ADDRESS, HANDSHAKES_PER_INVITATION } from "../src/routes/federation.js";
 import { admit, startHub, type Hub } from "./helpers/hub-setup.js";
 
