@@ -1,12 +1,16 @@
 /**
- * Player state snapshot across an auto-update reload (issue #196).
+ * Player state snapshot across a page reload: the user's own refresh (#264)
+ * or the SPA picking up a new build (#196).
  *
- * When the SPA reloads itself to pick up a new build, the queue, position,
- * and playback flags are serialized to sessionStorage just before
- * `location.reload()` and restored at boot — but only if the snapshot is
- * fresh (< SNAPSHOT_MAX_AGE_MS). A stale snapshot means the reload never
- * happened (or happened long ago) and restoring it would resurrect a dead
- * session.
+ * The queue, position, and playback flags are serialized to sessionStorage
+ * as the page goes away and restored at boot. Two gates keep playback from
+ * starting by itself when it shouldn't, since browsers bring sessionStorage
+ * back along with a restored tab:
+ *
+ * - The navigation must be a reload. A tab reopened after a browser restart,
+ *   or a new visit to the app, starts clean.
+ * - The snapshot must be fresh (< SNAPSHOT_MAX_AGE_MS), in case a browser
+ *   reports a restored tab as a reload.
  *
  * The `sink` field is a deliberate, scoped exception to the player store's
  * "sink is never persisted" rule (stores/player.ts): a reload mid-cast must
@@ -14,6 +18,7 @@
  * window keeps this from becoming cross-session persistence.
  */
 
+import { getAccessToken } from "@/lib/api";
 import { usePlayer, type PlayerSink } from "@/stores/player";
 import type { SubsonicSong } from "@/lib/subsonic";
 
@@ -46,7 +51,20 @@ export function consumeRestoredSonosTrackId(): string | null {
   return id;
 }
 
-/** Serialize the current player state. Called immediately before reload. */
+/**
+ * Position to come back to. A queue that has played out leaves `currentTime`
+ * at the end of the last track, and `<audio>` rewinds by itself on the next
+ * play. A reloaded page would instead request the stream from its end, so
+ * rewind here.
+ */
+function resumePosition(s: ReturnType<typeof usePlayer.getState>): number {
+  const durationMs = s.queue[s.currentIndex]?.durationMs ?? 0;
+  const finished =
+    !s.isPlaying && durationMs > 0 && s.currentTime >= durationMs / 1000 - 1;
+  return finished ? 0 : s.currentTime;
+}
+
+/** Serialize the current player state. Called as the page goes away. */
 export function savePlayerSnapshot(): void {
   const s = usePlayer.getState();
   const snapshot: PlayerSnapshot = {
@@ -54,7 +72,7 @@ export function savePlayerSnapshot(): void {
     queue: s.queue,
     currentIndex: s.currentIndex,
     isPlaying: s.isPlaying,
-    currentTime: s.currentTime,
+    currentTime: resumePosition(s),
     shuffle: s.shuffle,
     repeat: s.repeat,
     sink: s.sink,
@@ -122,4 +140,35 @@ export function restorePlayerSnapshot(now: number = Date.now()): boolean {
     restoredSonosTrackId = snap.queue[snap.currentIndex]?.id ?? null;
   }
   return true;
+}
+
+function isReload(): boolean {
+  const [nav] = performance.getEntriesByType(
+    "navigation",
+  ) as PerformanceNavigationTiming[];
+  return nav?.type === "reload";
+}
+
+/**
+ * Boot-time entry point: restore after a reload, and arrange for the next
+ * one. Must run before React renders.
+ */
+export function initPlayerSnapshot(): void {
+  if (isReload()) {
+    restorePlayerSnapshot();
+  } else {
+    try {
+      sessionStorage.removeItem(SNAPSHOT_KEY);
+    } catch {
+      // Unreadable storage has nothing to restore either.
+    }
+  }
+
+  // pagehide, not beforeunload: it also fires on mobile, and listening for
+  // it doesn't opt the page out of the back/forward cache.
+  window.addEventListener("pagehide", () => {
+    // Logging out leaves the queue in memory. Don't carry it into the next
+    // user's session.
+    if (getAccessToken()) savePlayerSnapshot();
+  });
 }

@@ -4,12 +4,12 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App.tsx";
 import { replaceStoredPassword } from "./lib/api.ts";
-import { restorePlayerSnapshot } from "./lib/player-snapshot.ts";
+import { initPlayerSnapshot } from "./lib/player-snapshot.ts";
 import "./index.css";
 
-// Restore player state saved across an auto-update reload (#196) before
-// React renders, so PlayerBar mounts with the queue/position already set.
-restorePlayerSnapshot();
+// Restore player state saved across a reload (#196, #264) before React
+// renders, so PlayerBar mounts with the queue/position already set.
+initPlayerSnapshot();
 
 void replaceStoredPassword();
 
