@@ -157,6 +157,9 @@ Full flow: [authentication.md](authentication.md).
 | Calling `peekNext()` twice with shuffle on (returns different songs)     | #202      | Cache the first result; reuse for both the `/next` POST and the post-advance `jumpTo` |
 | Reading/writing a `useRef` during render to capture a "first seen" value | #196      | `react-hooks/refs` forbids `.current` in render, and `react-hooks/set-state-in-effect` blocks the naive setState fallback. Capture the baseline inside the `queryFn` (async context — ref access allowed) and return it alongside the data, so render works from plain props — see `UpdateNotifier.tsx` |
 | Treating anything found in `sessionStorage` as "this tab was just reloaded"  | #264      | Browsers restore `sessionStorage` with a reopened tab, so audio could start after a browser restart. Check the navigation type is `reload` too — see `lib/player-snapshot.ts` |
+| Treating every `audio.play()` rejection as "playback failed"              | #345      | A newer `load()` or a pause rejects the earlier `play()` with `AbortError`: replaced, not failed. Start local playback through `startPlayback()` in `PlayerBar.tsx` |
+| Reusing the `<audio>` stream after a back/forward-cache restore          | #348      | The browser paused it and dropped its connection. On `pageshow` with `persisted`, set paused and load the stream again at the saved position |
+| Placing anything `fixed` at the bottom left                              | #347      | It covers the sidebar's Sign out button. `AppLayout` reserves the player bar's height; overlays start at `left-60`, clear of the sidebar |
 
 ## Hub/Player boundary
 
