@@ -6,7 +6,7 @@ import { useAuth } from "@/stores/auth";
 import { useToasts } from "@/stores/toast";
 import { formatDuration } from "@/lib/format";
 import { streamUrl, artUrl, effectiveStream, scrobble, scrobbleThresholdSec } from "@/lib/subsonic";
-import { consumeRestoredSonosTrackId } from "@/lib/player-snapshot";
+import { consumeRestoredSonosTrackId, resumePosition } from "@/lib/player-snapshot";
 import type { SubsonicSong } from "@/lib/subsonic";
 import {
   getCapabilities,
@@ -223,6 +223,28 @@ export function PlayerBar() {
     [setPlaying],
   );
 
+  // Point <audio> at the track's stream so that playback starts from
+  // `position` (track-time seconds). Transcoded streams start there through
+  // Subsonic `timeOffset`; pass-through ones are seeked once metadata loads.
+  const loadStream = (
+    audio: HTMLAudioElement,
+    trackId: string,
+    plainUrl: string,
+    position: number,
+  ) => {
+    baseOffsetRef.current = 0;
+    pendingBaseOffsetRef.current = null;
+    pendingLocalSeekRef.current = null;
+    if (position > 0 && isTranscoded) {
+      pendingBaseOffsetRef.current = position;
+      audio.src = streamUrl(trackId, { timeOffset: position }) ?? plainUrl;
+    } else {
+      audio.src = plainUrl;
+      if (position > 0) pendingLocalSeekRef.current = position;
+    }
+    audio.load();
+  };
+
   // Update audio element when track changes. Skipped when casting to Sonos
   // — the Sonos effect below handles track changes via the control API.
   // Resumes from the store's currentTime so Sonos → local mid-track keeps
@@ -242,16 +264,7 @@ export function PlayerBar() {
     const resumeAt = usePlayer.getState().currentTime;
     // Scrobble progress is measured from where this stream starts (#197).
     sessionStartPosRef.current = resumeAt > 0 ? resumeAt : 0;
-    if (resumeAt > 0 && isTranscoded) {
-      pendingBaseOffsetRef.current = resumeAt;
-      audio.src =
-        streamUrl(currentTrack.id, { timeOffset: resumeAt }) ??
-        currentStreamUrl;
-    } else {
-      audio.src = currentStreamUrl;
-      if (resumeAt > 0) pendingLocalSeekRef.current = resumeAt;
-    }
-    audio.load();
+    loadStream(audio, currentTrack.id, currentStreamUrl, resumeAt);
     if (isPlaying) {
       startPlayback(audio);
     }
@@ -283,17 +296,23 @@ export function PlayerBar() {
   }, [isPlaying, isSonos]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The browser pauses audio when it puts the page in the back/forward
-  // cache, and restores the page without resuming it. Show that, rather than
-  // start playing by itself (#348). Casting is skipped: the speaker kept
-  // playing, and the state poll resyncs.
+  // cache, and drops the stream's connection. Show paused on return, rather
+  // than start playing by itself, and load the stream again: pressing play on
+  // the old one restarts it from the wrong place or does nothing (#348).
+  // Casting is skipped: the speaker kept playing, and the state poll resyncs.
   useEffect(() => {
-    if (isSonos) return;
+    if (isSonos || !currentTrack || !currentStreamUrl) return;
     const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) setPlaying(false);
+      const audio = audioRef.current;
+      if (!e.persisted || !audio) return;
+      const position = resumePosition(usePlayer.getState());
+      setPlaying(false);
+      setCurrentTime(position);
+      loadStream(audio, currentTrack.id, currentStreamUrl, position);
     };
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
-  }, [isSonos, setPlaying]);
+  }, [isSonos, currentStreamUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync volume. Depends on currentStreamUrl so a freshly mounted <audio>
   // element (e.g. on first track load) picks up the stored volume instead

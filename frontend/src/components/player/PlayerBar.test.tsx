@@ -915,9 +915,10 @@ describe("PlayerBar restored from the back/forward cache (#348)", () => {
     sink:
       | "local"
       | { type: "sonos"; deviceId: string; deviceName: string } = "local",
+    queueTrack: SubsonicSong = track("trk-1"),
   ) {
     usePlayer.setState({
-      queue: [track("trk-1")],
+      queue: [queueTrack],
       currentIndex: 0,
       isPlaying: true,
       currentTime: 42,
@@ -940,6 +941,10 @@ describe("PlayerBar restored from the back/forward cache (#348)", () => {
       window.dispatchEvent(e);
     });
   }
+
+  // Number of load() calls so far, read off the spy's own call log.
+  const loadCallCount = () =>
+    vi.mocked(HTMLMediaElement.prototype.load).mock.calls.length;
 
   it("shows paused at the same position", () => {
     renderBar();
@@ -970,6 +975,76 @@ describe("PlayerBar restored from the back/forward cache (#348)", () => {
     dispatchPageShow(true);
 
     expect(usePlayer.getState().isPlaying).toBe(true);
+  });
+
+  it("loads a transcoded stream again at the position", () => {
+    const { container } = renderBar("local", {
+      ...track("trk-1"),
+      suffix: "flac",
+      bitRate: 900,
+      durationMs: 180_000,
+    });
+    const audio = container.querySelector("audio")!;
+
+    const loadsAfterRender = loadCallCount();
+
+    dispatchPageShow(true);
+
+    // Exactly one more load(): the stream is re-pointed at the saved
+    // position, paused.
+    expect(loadCallCount()).toBe(loadsAfterRender + 1);
+    expect(audio.src).toContain("timeOffset=42");
+    expect(usePlayer.getState().isPlaying).toBe(false);
+
+    // The pending base offset keeps a premature timeupdate from
+    // overwriting the saved position before the new stream loads.
+    fireEvent.timeUpdate(audio);
+    expect(usePlayer.getState().currentTime).toBe(42);
+  });
+
+  it("loads a pass-through stream again and seeks to the position", () => {
+    const { container } = renderBar("local", {
+      ...track("trk-1"),
+      suffix: "mp3",
+      bitRate: 128,
+      durationMs: 180_000,
+    });
+    const audio = container.querySelector("audio")!;
+
+    const loadsAfterRender = loadCallCount();
+
+    dispatchPageShow(true);
+
+    expect(loadCallCount()).toBe(loadsAfterRender + 1);
+    // Pass-through ignores timeOffset: the seek lands once metadata loads
+    // (#204).
+    expect(audio.src).not.toContain("timeOffset");
+
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(42);
+    expect(usePlayer.getState().currentTime).toBe(42);
+  });
+
+  it("rewinds a finished queue", () => {
+    const { container } = renderBar("local", {
+      ...track("trk-1"),
+      suffix: "flac",
+      bitRate: 900,
+      durationMs: 180_000,
+    });
+    const audio = container.querySelector("audio")!;
+
+    // The queue played out while the page was away: paused at the very end.
+    act(() => {
+      usePlayer.setState({ isPlaying: false, currentTime: 179.8 });
+    });
+
+    dispatchPageShow(true);
+
+    // A finished track rewinds to 0 — a stream requested from its end
+    // would have nothing left to play.
+    expect(usePlayer.getState().currentTime).toBe(0);
+    expect(audio.src).not.toContain("timeOffset");
   });
 });
 

@@ -54,10 +54,10 @@ export function consumeRestoredSonosTrackId(): string | null {
 /**
  * Position to come back to. A queue that has played out leaves `currentTime`
  * at the end of the last track, and `<audio>` rewinds by itself on the next
- * play. A reloaded page would instead request the stream from its end, so
+ * play. Loading the stream again would instead request it from its end, so
  * rewind here.
  */
-function resumePosition(s: ReturnType<typeof usePlayer.getState>): number {
+export function resumePosition(s: ReturnType<typeof usePlayer.getState>): number {
   const durationMs = s.queue[s.currentIndex]?.durationMs ?? 0;
   const finished =
     !s.isPlaying && durationMs > 0 && s.currentTime >= durationMs / 1000 - 1;
