@@ -136,10 +136,12 @@ export function UpdateNotifier({
 
   if (!updateAvailable || !serverBuildId) return null;
 
+  // left-60 clears the sidebar (w-56), whose Sign out button sits at the
+  // same height (#347).
   return (
     <div
       role="status"
-      className="fixed bottom-24 left-4 z-50 flex items-center gap-3 rounded-lg border border-border bg-player p-3 text-sm shadow-lg"
+      className="fixed bottom-24 left-60 z-50 flex items-center gap-3 rounded-lg border border-border bg-player p-3 text-sm shadow-lg"
     >
       <RefreshCw className="w-4 h-4 shrink-0 text-text-muted" />
       <div className="min-w-0">
