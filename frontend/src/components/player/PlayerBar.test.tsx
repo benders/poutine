@@ -873,6 +873,106 @@ describe("PlayerBar interrupted play (#345)", () => {
   });
 });
 
+describe("PlayerBar restored from the back/forward cache (#348)", () => {
+  beforeEach(() => {
+    // jsdom's HTMLMediaElement stubs, mocked the way the #345 block does —
+    // play() resolves so no rejection handling is in the way.
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.resolve(),
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    // isPlaying:true arms the #237 ping effect — and, while casting, the
+    // poll's scrobble check — keep both off the wire.
+    vi.spyOn(subsonic, "scrobble").mockResolvedValue(undefined as never);
+    // Sonos calls, mocked the way the Sonos blocks in this file do; the
+    // device reports PLAYING below the scrobble threshold.
+    vi.spyOn(api, "getCapabilities").mockResolvedValue({
+      sonos: true,
+      dlna: true,
+      sonosAllowNonAdmin: false,
+    } as Awaited<ReturnType<typeof api.getCapabilities>>);
+    vi.spyOn(api, "getSonosState").mockResolvedValue({
+      state: "PLAYING",
+      position: 30,
+      duration: 200,
+      volume: 25,
+      volumeCap: 50,
+      trackUri: "",
+    });
+    vi.spyOn(api, "sonosPlay").mockResolvedValue({ ok: true, transcoded: true });
+    vi.spyOn(api, "sonosSetNext").mockResolvedValue(undefined as never);
+    vi.spyOn(api, "sonosCommand").mockResolvedValue(undefined as never);
+    vi.spyOn(api, "sonosSetVolume").mockResolvedValue(undefined as never);
+    vi.spyOn(api, "sonosSeek").mockResolvedValue(undefined as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function renderBar(
+    sink:
+      | "local"
+      | { type: "sonos"; deviceId: string; deviceName: string } = "local",
+  ) {
+    usePlayer.setState({
+      queue: [track("trk-1")],
+      currentIndex: 0,
+      isPlaying: true,
+      currentTime: 42,
+      sink,
+    });
+    return render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>
+        <PlayerBar />
+      </MemoryRouter></QueryClientProvider>,
+    );
+  }
+
+  // The bfcache restore arrives as a `pageshow` with persisted=true. jsdom
+  // may not have PageTransitionEvent, so build a plain Event and define the
+  // property the handler reads.
+  function dispatchPageShow(persisted: boolean) {
+    act(() => {
+      const e = new Event("pageshow");
+      Object.defineProperty(e, "persisted", { value: persisted });
+      window.dispatchEvent(e);
+    });
+  }
+
+  it("shows paused at the same position", () => {
+    renderBar();
+
+    dispatchPageShow(true);
+
+    expect(usePlayer.getState().isPlaying).toBe(false);
+    expect(usePlayer.getState().currentTime).toBe(42);
+  });
+
+  it("ignores an ordinary page load", () => {
+    renderBar();
+
+    dispatchPageShow(false);
+
+    expect(usePlayer.getState().isPlaying).toBe(true);
+  });
+
+  it("leaves casting alone", async () => {
+    renderBar({ type: "sonos", deviceId: "d1", deviceName: "Kitchen" });
+
+    // Let the initial poll tick resolve so the device reports PLAYING.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    dispatchPageShow(true);
+
+    expect(usePlayer.getState().isPlaying).toBe(true);
+  });
+});
+
 describe("PlayerBar now-playing pings (#237)", () => {
   beforeEach(() => {
     vi.spyOn(api, "getCapabilities").mockResolvedValue({

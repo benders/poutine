@@ -282,6 +282,19 @@ export function PlayerBar() {
     }
   }, [isPlaying, isSonos]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The browser pauses audio when it puts the page in the back/forward
+  // cache, and restores the page without resuming it. Show that, rather than
+  // start playing by itself (#348). Casting is skipped: the speaker kept
+  // playing, and the state poll resyncs.
+  useEffect(() => {
+    if (isSonos) return;
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setPlaying(false);
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [isSonos, setPlaying]);
+
   // Sync volume. Depends on currentStreamUrl so a freshly mounted <audio>
   // element (e.g. on first track load) picks up the stored volume instead
   // of staying at the element's default of 1.0.
