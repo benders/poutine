@@ -1,13 +1,16 @@
 /**
- * Tests for the auto-update player snapshot (issue #196): serialize the
- * player store to sessionStorage before a reload, restore on boot only when
- * fresh, and hand PlayerBar a one-shot signal for a restored Sonos sink.
+ * Tests for the reload player snapshot (#196, #264): serialize the player
+ * store to sessionStorage as the page goes away, restore on boot only after a
+ * reload and only when fresh, and hand PlayerBar a one-shot signal for a
+ * restored Sonos sink.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { clearTokens, setToken } from "@/lib/api";
 import { usePlayer } from "@/stores/player";
 import type { SubsonicSong } from "@/lib/subsonic";
 import {
+  initPlayerSnapshot,
   savePlayerSnapshot,
   restorePlayerSnapshot,
   consumeRestoredSonosTrackId,
@@ -157,5 +160,106 @@ describe("savePlayerSnapshot / restorePlayerSnapshot", () => {
     expect(restorePlayerSnapshot()).toBe(true);
     expect(usePlayer.getState().sink).toBe("local");
     expect(consumeRestoredSonosTrackId()).toBeNull();
+  });
+});
+
+describe("saved position", () => {
+  it("rewinds a queue that has played out", () => {
+    usePlayer.setState({
+      queue: [track("t1")],
+      currentIndex: 0,
+      isPlaying: false,
+      currentTime: 179.8,
+    });
+    savePlayerSnapshot();
+    expect(restorePlayerSnapshot()).toBe(true);
+    expect(usePlayer.getState().currentTime).toBe(0);
+  });
+
+  it("keeps the position of a track still playing its last second", () => {
+    usePlayer.setState({
+      queue: [track("t1")],
+      currentIndex: 0,
+      isPlaying: true,
+      currentTime: 179.8,
+    });
+    savePlayerSnapshot();
+    expect(restorePlayerSnapshot()).toBe(true);
+    expect(usePlayer.getState().currentTime).toBe(179.8);
+  });
+});
+
+describe("initPlayerSnapshot (#264)", () => {
+  // initPlayerSnapshot listens for the life of the page; drop each test's
+  // listener so it can't save for the next one.
+  let listeners: Array<[string, EventListener]> = [];
+
+  function boot(navigationType: string) {
+    vi.spyOn(performance, "getEntriesByType").mockReturnValue([
+      { type: navigationType } as unknown as PerformanceEntry,
+    ]);
+    initPlayerSnapshot();
+  }
+
+  beforeEach(() => {
+    const add = window.addEventListener.bind(window);
+    vi.spyOn(window, "addEventListener").mockImplementation(
+      (type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.push([type, listener as EventListener]);
+        add(type, listener);
+      },
+    );
+    setToken("token");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const [type, l] of listeners) window.removeEventListener(type, l);
+    listeners = [];
+    clearTokens();
+  });
+
+  function play() {
+    usePlayer.setState({
+      queue: [track("t1")],
+      currentIndex: 0,
+      isPlaying: true,
+      currentTime: 42,
+    });
+  }
+
+  it("carries playback across a refresh", () => {
+    boot("navigate");
+    play();
+    window.dispatchEvent(new Event("pagehide"));
+    resetStore();
+
+    boot("reload");
+    const s = usePlayer.getState();
+    expect(s.queue.map((t) => t.id)).toEqual(["t1"]);
+    expect(s.currentTime).toBe(42);
+    expect(s.isPlaying).toBe(true);
+  });
+
+  it.each(["navigate", "back_forward"])(
+    "starts clean and drops the snapshot on a %s load",
+    (type) => {
+      play();
+      savePlayerSnapshot();
+      resetStore();
+
+      boot(type);
+      expect(usePlayer.getState().queue).toEqual([]);
+      expect(usePlayer.getState().isPlaying).toBe(false);
+      expect(sessionStorage.getItem(SNAPSHOT_KEY)).toBeNull();
+    },
+  );
+
+  it("saves nothing once logged out", () => {
+    boot("navigate");
+    play();
+    clearTokens();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sessionStorage.getItem(SNAPSHOT_KEY)).toBeNull();
   });
 });

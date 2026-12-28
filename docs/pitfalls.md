@@ -156,6 +156,7 @@ Full flow: [authentication.md](authentication.md).
 | Calling `next()` on Sonos `PLAYING → STOPPED` as the EOT signal          | #202      | Gapless pre-load means the device auto-advances; use `TrackURI` change + cached `pendingNextRef` index. STOPPED-after-PLAYING is only the end-of-queue fallback. |
 | Calling `peekNext()` twice with shuffle on (returns different songs)     | #202      | Cache the first result; reuse for both the `/next` POST and the post-advance `jumpTo` |
 | Reading/writing a `useRef` during render to capture a "first seen" value | #196      | `react-hooks/refs` forbids `.current` in render, and `react-hooks/set-state-in-effect` blocks the naive setState fallback. Capture the baseline inside the `queryFn` (async context — ref access allowed) and return it alongside the data, so render works from plain props — see `UpdateNotifier.tsx` |
+| Treating anything found in `sessionStorage` as "this tab was just reloaded"  | #264      | Browsers restore `sessionStorage` with a reopened tab, so audio could start after a browser restart. Check the navigation type is `reload` too — see `lib/player-snapshot.ts` |
 
 ## Hub/Player boundary
 

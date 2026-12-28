@@ -95,6 +95,8 @@ The SPA polls `GET /api/version` and offers an in-place reload when the build ch
 
 `buildId` is a short content hash of the on-disk `${staticDir}/index.html` (`hub/src/services/spa-build-id.ts`, behind an mtime+size cache), **not** `APP_VERSION`. Vite content-hashes every chunk filename and those hashes cascade into the entry chunk, so any rebuild changes `index.html` — a new build dropped into `staticDir` is detected without restarting the hub, and without a version bump. The SPA treats any *difference* from the id it booted with as "update available": hashes have no ordering, so a rollback propagates like an upgrade. Without a `staticDir` (dev, Vite serving) the id is the constant `"dev"`, which never triggers a prompt. The reload preserves player and queue state.
 
+The same snapshot carries playback across a refresh by the user (#264): `frontend/src/lib/player-snapshot.ts` saves on `pagehide` and restores only when the navigation type is `reload` and the snapshot is under 30 s old, so a tab reopened by the browser never starts playing by itself. If the browser blocks autoplay, the player shows the track paused at the saved position.
+
 ## Hub/Player boundary enforcement (#221)
 
 The backend is two bounded contexts in one process (#212, delivered via #213–#221 + #226). Player reaches Hub state through exactly one door — `HubSubsonicCaller` — and owns its own SQLite file. Everything else is a lint error:
