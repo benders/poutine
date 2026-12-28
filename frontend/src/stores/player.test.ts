@@ -227,3 +227,46 @@ describe("player store mute/unmute (#207)", () => {
     expect(usePlayer.getState().castVolume).toBe(20);
   });
 });
+
+describe("reset (#346)", () => {
+  it("returns the player to its starting state", () => {
+    usePlayer.setState({
+      queue: [song("1"), song("2")],
+      currentIndex: 1,
+      isPlaying: true,
+      castVolume: 35,
+      castVolumeCap: 20,
+      prevVolume: 0.9,
+      prevCastVolume: 30,
+      currentTime: 42,
+      duration: 300,
+      shuffle: true,
+      repeat: "one",
+      sink: { type: "sonos", deviceId: "d1", deviceName: "Kitchen" },
+    });
+
+    usePlayer.getState().reset();
+    const s = usePlayer.getState();
+    expect(s.queue).toEqual([]);
+    expect(s.currentIndex).toBe(-1);
+    expect(s.isPlaying).toBe(false);
+    expect(s.castVolume).toBe(DEFAULT_SONOS_VOLUME_CAP);
+    expect(s.castVolumeCap).toBe(DEFAULT_SONOS_VOLUME_CAP);
+    expect(s.prevVolume).toBeNull();
+    expect(s.prevCastVolume).toBeNull();
+    expect(s.currentTime).toBe(0);
+    expect(s.duration).toBe(0);
+    expect(s.shuffle).toBe(false);
+    expect(s.repeat).toBe("none");
+    expect(s.sink).toBe("local");
+  });
+
+  it("keeps the volume", () => {
+    usePlayer.getState().setVolume(0.3);
+
+    usePlayer.getState().reset();
+
+    expect(usePlayer.getState().volume).toBe(0.3);
+    expect(localStorage.getItem("volume")).toBe("0.3");
+  });
+});

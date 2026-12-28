@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { getMe, logout as apiLogout, clearTokens, getAccessToken } from "@/lib/api";
+import { usePlayer } from "@/stores/player";
 
 interface User {
   id: string;
@@ -34,6 +35,7 @@ export const useAuth = create<AuthState>((set) => ({
   setUser: (user) => set({ user, loading: false }),
   logout: () => {
     apiLogout();
+    usePlayer.getState().reset();
     set({ user: null });
   },
 }));

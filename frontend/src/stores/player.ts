@@ -104,6 +104,11 @@ interface PlayerState {
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setSink: (sink: PlayerSink) => void;
+  /**
+   * Back to an empty player, for sign-out (#346). Keeps `volume`: it
+   * belongs to this browser, not to the user.
+   */
+  reset: () => void;
 }
 
 export const usePlayer = create<PlayerState>((set, get) => ({
@@ -283,4 +288,19 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   // current position on the new device (#194). Track-changes (next/previous)
   // already reset it; this is the only path that needs to *preserve* it.
   setSink: (sink) => set({ sink }),
+  reset: () =>
+    set({
+      queue: [],
+      currentIndex: -1,
+      isPlaying: false,
+      castVolume: DEFAULT_SONOS_VOLUME_CAP,
+      castVolumeCap: DEFAULT_SONOS_VOLUME_CAP,
+      prevVolume: null,
+      prevCastVolume: null,
+      currentTime: 0,
+      duration: 0,
+      shuffle: false,
+      repeat: "none",
+      sink: "local",
+    }),
 }));
