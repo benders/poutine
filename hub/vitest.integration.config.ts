@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
+    setupFiles: ["test/helpers/isolate-key-paths.ts"],
     include: ["test/**/*.integration.test.ts"],
     testTimeout: 30000,
   },
