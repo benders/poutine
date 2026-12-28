@@ -4,6 +4,10 @@
 
 Everything else — task tracking, branching, commits, the PR flow, the verify gate — lives in `AGENTS.md`.
 
+### Verifying a change
+
+After each change is implemented, and before `gh pr ready`, run the `verifier` agent (`.claude/agents/verifier.md`, local to each checkout because `.claude/` is git-ignored). Give it the issue number, the branch, and the intended behavior. Address what it finds, and put its result in the PR. If the agent is missing, say so in the PR.
+
 ### Posting to GitHub
 
 When posting comments, ALWAYS prefix comments with `FROM @claude:` and use blockquote style
