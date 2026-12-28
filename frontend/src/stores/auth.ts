@@ -29,6 +29,8 @@ export const useAuth = create<AuthState>((set) => ({
       set({ user, loading: false });
     } catch {
       clearTokens();
+      // Signed out: don't hand a restored queue to the next user (#346).
+      usePlayer.getState().reset();
       set({ user: null, loading: false });
     }
   },
