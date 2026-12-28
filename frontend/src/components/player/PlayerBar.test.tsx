@@ -691,6 +691,54 @@ describe("PlayerBar local scrobble (#197)", () => {
   });
 });
 
+describe("PlayerBar resume before the stream has loaded (#264)", () => {
+  const passThrough = { suffix: "mp3", bitRate: 128 };
+  const transcoded = { suffix: "flac", bitRate: 900 };
+
+  function renderAt(source: { suffix: string; bitRate: number }) {
+    usePlayer.setState({
+      queue: [{ ...track("trk-1"), ...source, durationMs: 180_000 }],
+      currentIndex: 0,
+      currentTime: 60,
+    });
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>
+        <PlayerBar />
+      </MemoryRouter></QueryClientProvider>,
+    );
+    return container.querySelector("audio")!;
+  }
+
+  it.each([
+    ["pass-through", passThrough],
+    ["transcoded", transcoded],
+  ])("keeps the position when a %s stream is paused early", (_name, source) => {
+    const audio = renderAt(source);
+
+    fireEvent.timeUpdate(audio);
+    expect(usePlayer.getState().currentTime).toBe(60);
+
+    fireEvent.loadedMetadata(audio);
+    expect(usePlayer.getState().currentTime).toBe(60);
+    // Loaded: the element's clock counts again.
+    const base = audio.currentTime;
+    audio.currentTime = base + 5;
+    fireEvent.timeUpdate(audio);
+    expect(usePlayer.getState().currentTime).toBe(65);
+  });
+
+  it("lets a seek made while loading replace the resume position", () => {
+    const audio = renderAt(passThrough);
+    const slider = [
+      ...document.querySelectorAll<HTMLInputElement>('input[type="range"]'),
+    ].find((el) => el.value === "60")!;
+    fireEvent.change(slider, { target: { value: "20" } });
+    fireEvent.loadedMetadata(audio);
+    expect(audio.currentTime).toBe(20);
+    expect(usePlayer.getState().currentTime).toBe(20);
+  });
+});
+
 describe("PlayerBar now-playing pings (#237)", () => {
   beforeEach(() => {
     vi.spyOn(api, "getCapabilities").mockResolvedValue({

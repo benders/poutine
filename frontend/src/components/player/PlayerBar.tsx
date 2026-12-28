@@ -607,6 +607,14 @@ export function PlayerBar() {
   const handleTimeUpdate = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    // Resuming, but the stream hasn't loaded: the element still reads 0, and
+    // pausing now fires timeupdate. Storing that would lose the position (#264).
+    if (
+      pendingLocalSeekRef.current !== null ||
+      pendingBaseOffsetRef.current !== null
+    ) {
+      return;
+    }
     const trackTime = audio.currentTime + baseOffsetRef.current;
     setCurrentTime(trackTime);
 
@@ -725,6 +733,8 @@ export function PlayerBar() {
       return;
     }
 
+    // Still waiting to apply a resume position: this seek replaces it (#264).
+    if (pendingLocalSeekRef.current !== null) pendingLocalSeekRef.current = time;
     audio.currentTime = time - baseOffsetRef.current;
     setCurrentTime(time);
   };
