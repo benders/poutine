@@ -209,6 +209,20 @@ export function PlayerBar() {
     }
   }, [currentStreamUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Start local playback. A newer load or a pause rejects an earlier play()
+  // with AbortError: that request was replaced, it did not fail. Any other
+  // rejection (blocked autoplay, unplayable source) means nothing is
+  // playing (#345).
+  const startPlayback = useCallback(
+    (audio: HTMLAudioElement) => {
+      audio.play().catch((err: unknown) => {
+        if ((err as { name?: unknown } | null)?.name === "AbortError") return;
+        setPlaying(false);
+      });
+    },
+    [setPlaying],
+  );
+
   // Update audio element when track changes. Skipped when casting to Sonos
   // — the Sonos effect below handles track changes via the control API.
   // Resumes from the store's currentTime so Sonos → local mid-track keeps
@@ -239,7 +253,7 @@ export function PlayerBar() {
     }
     audio.load();
     if (isPlaying) {
-      audio.play().catch(() => {});
+      startPlayback(audio);
     }
   }, [currentStreamUrl, isSonos]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -262,7 +276,7 @@ export function PlayerBar() {
     if (!audio || !currentStreamUrl) return;
 
     if (isPlaying) {
-      audio.play().catch(() => setPlaying(false));
+      startPlayback(audio);
     } else {
       audio.pause();
     }
@@ -729,7 +743,7 @@ export function PlayerBar() {
       if (!url) return;
       audio.src = url;
       audio.load();
-      if (isPlaying) audio.play().catch(() => setPlaying(false));
+      if (isPlaying) startPlayback(audio);
       return;
     }
 

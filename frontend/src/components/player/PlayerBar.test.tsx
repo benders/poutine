@@ -739,6 +739,140 @@ describe("PlayerBar resume before the stream has loaded (#264)", () => {
   });
 });
 
+describe("PlayerBar interrupted play (#345)", () => {
+  // Reject functions of every play() call, in call order. Tests decide when
+  // (and whether) each request is rejected, to model a play() that is still
+  // loading when something replaces it.
+  let playRejecters: Array<(err: unknown) => void>;
+
+  beforeEach(() => {
+    playRejecters = [];
+    // jsdom's HTMLMediaElement.play()/pause()/load() are stubs — play() even
+    // returns undefined, so `.catch` on it would throw. Replace all three so
+    // the tests own each play() promise.
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
+      () =>
+        new Promise<never>((_, reject) => {
+          playRejecters.push(reject);
+        }),
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    // isPlaying:true arms the #237 ping effect; keep it off the wire.
+    vi.spyOn(subsonic, "scrobble").mockResolvedValue(undefined as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function renderBar(
+    queue: SubsonicSong[] = [track("trk-1"), track("trk-2")],
+  ) {
+    usePlayer.setState({
+      queue,
+      currentIndex: 0,
+      isPlaying: true,
+      sink: "local",
+    });
+    return render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>
+        <PlayerBar />
+      </MemoryRouter></QueryClientProvider>,
+    );
+  }
+
+  it("keeps playing when Next replaces a loading track", async () => {
+    renderBar();
+    // Mount issued one pending play() for trk-1 from the track-change effect
+    // and one from the play-state sync effect.
+    const firstTrackPlays = playRejecters.length;
+
+    act(() => {
+      usePlayer.getState().next();
+    });
+
+    // Next re-keyed the audio element; trk-1's in-flight play() requests
+    // were replaced by that newer load, not failed.
+    await act(async () => {
+      const interrupted = new DOMException("interrupted", "AbortError");
+      for (let i = 0; i < firstTrackPlays; i++) {
+        playRejecters[i](interrupted);
+      }
+    });
+
+    expect(usePlayer.getState().isPlaying).toBe(true);
+    expect(usePlayer.getState().currentIndex).toBe(1);
+  });
+
+  it("keeps playing when a seek replaces a loading stream", async () => {
+    // flac 900 kbps is transcoded, so seeking past the (empty) buffer
+    // re-issues the stream URL and plays the new response.
+    const transcoded: SubsonicSong = {
+      ...track("trk-1"),
+      suffix: "flac",
+      bitRate: 900,
+      durationMs: 180_000,
+    };
+    const { container } = renderBar([
+      transcoded,
+      { ...transcoded, id: "trk-2" },
+    ]);
+    const beforeSeek = playRejecters.length;
+
+    const seek = container.querySelector(
+      'input[type="range"]:not([aria-label])',
+    ) as HTMLInputElement;
+    expect(seek).not.toBeNull();
+    act(() => {
+      fireEvent.change(seek, { target: { value: "100" } });
+    });
+
+    // The play() requests made before the seek were replaced by it.
+    await act(async () => {
+      const replaced = new DOMException("interrupted", "AbortError");
+      for (let i = 0; i < beforeSeek; i++) {
+        playRejecters[i](replaced);
+      }
+    });
+
+    expect(usePlayer.getState().isPlaying).toBe(true);
+  });
+
+  it("shows paused when autoplay is blocked", async () => {
+    // A real failure (blocked autoplay) must still flip the UI to paused —
+    // the AbortError exemption above must not swallow other rejections.
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.reject(new DOMException("blocked", "NotAllowedError")),
+    );
+    renderBar();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(usePlayer.getState().isPlaying).toBe(false);
+  });
+
+  it("stays paused when paused while loading", async () => {
+    renderBar();
+
+    act(() => {
+      usePlayer.getState().setPlaying(false);
+    });
+
+    // Every pending request — all issued while loading — is then aborted.
+    // Ignoring AbortError must not resurrect playback either.
+    await act(async () => {
+      const aborted = new DOMException("interrupted", "AbortError");
+      for (const reject of playRejecters) {
+        reject(aborted);
+      }
+    });
+
+    expect(usePlayer.getState().isPlaying).toBe(false);
+  });
+});
+
 describe("PlayerBar now-playing pings (#237)", () => {
   beforeEach(() => {
     vi.spyOn(api, "getCapabilities").mockResolvedValue({
