@@ -815,10 +815,19 @@ describe("mergeLibraries", () => {
     });
 
     it("keeps a peer's bad tag merged under the well-attested name", () => {
-      // inst2's row inserted first: naming after the first row (the old
-      // behaviour) would call the artist "Foo".
-      insertArtist(inst2, "b1", "Foo", "va", 1);
-      insertArtist(inst1, "a1", "Various Artists", "va", 50);
+      // Roles swapped vs. the original test: the bad tag ("Foo", 1 album) is
+      // on instance-1, so it is the row the merge query returns FIRST — the
+      // old code named the artist after the first row and would have called
+      // it "Foo". The album-count ranking must win instead.
+      insertArtist(inst1, "b1", "Foo", "va", 1);
+      insertArtist(inst2, "a1", "Various Artists", "va", 50);
+
+      // The merge query (and this plain read) must hand back "Foo" first —
+      // otherwise the test would pass on the old code too.
+      const order = db
+        .prepare("SELECT ia.* FROM instance_artists ia")
+        .all() as Array<{ name: string }>;
+      expect(order[0].name).toBe("Foo");
 
       mergeLibraries(db);
 
@@ -827,6 +836,135 @@ describe("mergeLibraries", () => {
       ).all() as Array<{ name: string; musicbrainz_id: string }>;
       expect(artists).toHaveLength(1);
       expect(artists[0].name).toBe("Various Artists");
+    });
+
+    function releasesFor(mbid: string) {
+      return db
+        .prepare("SELECT id FROM unified_releases WHERE musicbrainz_id = ?")
+        .all(mbid) as Array<{ id: string }>;
+    }
+
+    function releaseSourceCount(releaseId: string) {
+      return (
+        db
+          .prepare("SELECT COUNT(*) AS n FROM unified_release_sources WHERE unified_release_id = ?")
+          .get(releaseId) as { n: number }
+      ).n;
+    }
+
+    it("keeps one release for a release MBID whose artist copies split (#353)", () => {
+      // The Requiem case: inst1 tags "Verdi" (3 albums) and "Giuseppe Verdi"
+      // (1) with the same artist MBID M; the split demotes inst2's copy to a
+      // different artist, so the two "Requiem" copies (release MBID REL, no
+      // release-group MBID) land under different artists. Without the fix the
+      // second unified_releases insert fails on the musicbrainz_id UNIQUE
+      // constraint and blocks every sync.
+      const setup = (peerFirst: boolean) => {
+        db.exec(
+          "DELETE FROM instance_tracks; DELETE FROM instance_albums; DELETE FROM instance_artists;",
+        );
+        if (peerFirst) {
+          insertArtist(inst2, "gv2", "Giuseppe Verdi", "M", 1);
+          insertArtist(inst1, "v", "Verdi", "M", 3);
+          insertArtist(inst1, "gv", "Giuseppe Verdi", "M", 1);
+        } else {
+          insertArtist(inst1, "v", "Verdi", "M", 3);
+          insertArtist(inst1, "gv", "Giuseppe Verdi", "M", 1);
+          insertArtist(inst2, "gv2", "Giuseppe Verdi", "M", 1);
+        }
+        insertAlbum(inst1, "al1", "Requiem", `${inst1}:v`, { mbid: "REL", trackCount: 1 });
+        insertAlbum(inst2, "al2", "Requiem", `${inst2}:gv2`, { mbid: "REL", trackCount: 1 });
+      };
+
+      setup(false);
+      expect(() => mergeLibraries(db)).not.toThrow();
+      const first = releasesFor("REL");
+      expect(first).toHaveLength(1);
+      expect(releaseSourceCount(first[0].id)).toBe(2);
+
+      setup(true);
+      expect(() => mergeLibraries(db)).not.toThrow();
+      const second = releasesFor("REL");
+      expect(second).toHaveLength(1);
+      expect(releaseSourceCount(second[0].id)).toBe(2);
+      // Same release in both orders.
+      expect(second[0].id).toBe(first[0].id);
+    });
+
+    it("keeps one release group when a copy has a release-group MBID and the other does not", () => {
+      // Same release MBID; one copy carries release_group_mbid, the other
+      // doesn't, and the artists differ and are untagged. The release-group
+      // MBID wins the group choice, so both copies share one group — with
+      // that MBID.
+      insertArtist(inst1, "v", "Verdi");
+      insertArtist(inst2, "g", "Giuseppe Verdi");
+      insertAlbum(inst1, "al1", "Requiem", `${inst1}:v`, { mbid: "REL", rgMbid: "RGM", trackCount: 1 });
+      insertAlbum(inst2, "al2", "Requiem", `${inst2}:g`, { mbid: "REL", trackCount: 1 });
+
+      mergeLibraries(db);
+
+      const rgs = db
+        .prepare("SELECT id FROM unified_release_groups WHERE musicbrainz_id = 'RGM'")
+        .all() as Array<{ id: string }>;
+      expect(rgs).toHaveLength(1);
+      const rgReleases = db
+        .prepare("SELECT id FROM unified_releases WHERE release_group_id = ?")
+        .all(rgs[0].id) as Array<{ id: string }>;
+      expect(rgReleases).toHaveLength(1);
+      expect(releaseSourceCount(rgReleases[0].id)).toBe(2);
+      expect(releasesFor("REL")).toHaveLength(1);
+    });
+
+    it("keeps one release when the same release MBID has different album names", () => {
+      // Same artist, two differently-named copies of one release MBID: the
+      // name-keyed groups differ, but REL must still be one release.
+      insertArtist(inst1, "v", "Verdi");
+      insertAlbum(inst1, "al1", "Requiem", `${inst1}:v`, { mbid: "REL", trackCount: 1 });
+      insertAlbum(inst1, "al2", "Requiem (1990)", `${inst1}:v`, { mbid: "REL", trackCount: 1 });
+
+      expect(() => mergeLibraries(db)).not.toThrow();
+
+      expect(releasesFor("REL")).toHaveLength(1);
+    });
+
+    it("does not show the MBID owner's photo on a demoted artist", () => {
+      // Both rows carry the owner's Last.fm image — images are fetched by
+      // MBID, so the demoted row can have it. The demoted artist must not
+      // show the owner's photo.
+      const ownerImg = "https://img/x.jpg";
+      const coldcut = insertArtist(inst1, "a1", "Coldcut", "m1", 3);
+      const collab = insertArtist(inst1, "a2", "Coldcut & DJ Food", "m1", 1);
+      db.prepare("UPDATE instance_artists SET image_url = ? WHERE id IN (?, ?)").run(
+        ownerImg,
+        coldcut,
+        collab,
+      );
+
+      mergeLibraries(db);
+
+      const artists = db
+        .prepare("SELECT name, image_url FROM unified_artists")
+        .all() as Array<{ name: string; image_url: string | null }>;
+      const primary = artists.find((a) => a.name === "Coldcut")!;
+      const demoted = artists.find((a) => a.name === "Coldcut & DJ Food")!;
+      expect(demoted.image_url).toBeNull();
+      expect(primary.image_url).toBe(ownerImg);
+    });
+
+    it("keeps a demoted row's own different image", () => {
+      const ownerImg = "https://img/owner.jpg";
+      const ownImg = "https://img/collab.jpg";
+      const coldcut = insertArtist(inst1, "a1", "Coldcut", "m1", 3);
+      const collab = insertArtist(inst1, "a2", "Coldcut & DJ Food", "m1", 1);
+      db.prepare("UPDATE instance_artists SET image_url = ? WHERE id = ?").run(ownerImg, coldcut);
+      db.prepare("UPDATE instance_artists SET image_url = ? WHERE id = ?").run(ownImg, collab);
+
+      mergeLibraries(db);
+
+      const demoted = db
+        .prepare("SELECT image_url FROM unified_artists WHERE name = 'Coldcut & DJ Food'")
+        .get() as { image_url: string | null };
+      expect(demoted.image_url).toBe(ownImg);
     });
   });
 });
