@@ -17,6 +17,10 @@ export interface IdentitySnapshot {
   albums: Map<string, string>;
   /** instance_artists.id -> unified_artists.id (via unified_artist_sources) */
   artists: Map<string, string>;
+  /** unified_artists.name_normalized -> id, for every artist (lowest id if several share a name) */
+  artistIdByName: Map<string, string>;
+  /** Artists that exist only as a track credit: id -> name_normalized. They have no instance row to follow. */
+  creditOnlyArtists: Map<string, string>;
 }
 
 export function snapshotIdentity(db: Database.Database): IdentitySnapshot {
@@ -45,7 +49,29 @@ export function snapshotIdentity(db: Database.Database): IdentitySnapshot {
     artists.set(row.instance_artist_id, row.unified_artist_id);
   }
 
-  return { tracks, albums, artists };
+  // ORDER BY id: the first row seen per normalized name carries the lowest
+  // id, so artistIdByName keeps the lowest when several artists share a
+  // name. An artist with no unified_artist_sources row exists only as a
+  // track credit — it has no instance id to follow across a re-merge.
+  const artistIdByName = new Map<string, string>();
+  const creditOnlyArtists = new Map<string, string>();
+  for (const row of db
+    .prepare(
+      `SELECT ua.id, ua.name_normalized,
+        (SELECT COUNT(*) FROM unified_artist_sources uas WHERE uas.unified_artist_id = ua.id) AS source_count
+       FROM unified_artists ua
+       ORDER BY ua.id`,
+    )
+    .all() as Array<{ id: string; name_normalized: string; source_count: number }>) {
+    if (!artistIdByName.has(row.name_normalized)) {
+      artistIdByName.set(row.name_normalized, row.id);
+    }
+    if (row.source_count === 0) {
+      creditOnlyArtists.set(row.id, row.name_normalized);
+    }
+  }
+
+  return { tracks, albums, artists, artistIdByName, creditOnlyArtists };
 }
 
 /** Per-entity-class remap outcome. */
@@ -74,9 +100,11 @@ export interface RemapReport {
  * old_id -> new_id pairs for one entity class, derived by diffing the same
  * per-instance identity key across two snapshots. When one old id fans out
  * to multiple new ids (a merge decision split what used to be one unified
- * row), the new id backed by the most instance rows wins — ties broken by
- * lexicographically smallest new id for determinism — and the rest are
- * logged as splits rather than remapped.
+ * row), user data stays on the branch that still reproduces the old id,
+ * however few instance rows that branch has (#353); otherwise the new id
+ * backed by the most instance rows wins — ties broken by lexicographically
+ * smallest new id for determinism — and the rest are logged as splits
+ * rather than remapped.
  */
 function computeChangedPairs(
   before: Map<string, string>,
@@ -107,18 +135,21 @@ function computeChangedPairs(
       if (onlyNewId !== oldId) pairs.push({ oldId, newId: onlyNewId });
       continue;
     }
-    // Fan-out: the old id split across multiple new ids. Majority instance
-    // count wins; ties broken lexicographically for determinism. If the
-    // winner happens to be the old id itself (unchanged), no remap is
-    // needed — the old id is still a live unified id — but the other
-    // branch(es) still count as logged splits.
+    // Fan-out: the old id split across multiple new ids. When the old id
+    // survives on one branch, user data stays there, however few instance
+    // rows that branch has (#353); otherwise the majority instance count
+    // wins, ties broken lexicographically for determinism.
+    if (counts.has(oldId)) {
+      splits += counts.size - 1;
+      continue;
+    }
     const ranked = [...counts.entries()].sort((a, b) => {
       if (b[1] !== a[1]) return b[1] - a[1];
       return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
     });
     splits += ranked.length - 1;
     const [winnerId] = ranked[0];
-    if (winnerId !== oldId) pairs.push({ oldId, newId: winnerId });
+    pairs.push({ oldId, newId: winnerId });
   }
   return { pairs, splits };
 }
@@ -135,6 +166,17 @@ export function applyRemap(db: Database.Database, before: IdentitySnapshot): Rem
   const trackDelta = computeChangedPairs(before.tracks, after.tracks);
   const albumDelta = computeChangedPairs(before.albums, after.albums);
   const artistDelta = computeChangedPairs(before.artists, after.artists);
+
+  // Credit-only artists (#353): they have no instance row, so the diff
+  // above never sees them. When such an artist is gone after the merge and
+  // an artist with the same name exists, follow the name to the sourced
+  // artist so stars land on it instead of being orphaned.
+  const artistExists = db.prepare("SELECT 1 FROM unified_artists WHERE id = ?");
+  for (const [oldId, norm] of before.creditOnlyArtists) {
+    if (artistExists.get(oldId)) continue;
+    const newId = after.artistIdByName.get(norm);
+    if (newId) artistDelta.pairs.push({ oldId, newId });
+  }
 
   db.exec(`
     CREATE TEMP TABLE IF NOT EXISTS id_remap_pairs (
