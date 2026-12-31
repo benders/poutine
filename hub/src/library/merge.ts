@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { normalizeName } from "./normalize.js";
 import { SOURCE_RANK_ORDER_BY } from "./source-ranking.js";
+import { groupSharedMbid, type ArtistRow, type SharedMbidGroup } from "./artist-grouping.js";
 import {
   generateArtistId,
   generateReleaseGroupId,
@@ -35,11 +36,11 @@ export function mergeLibraries(db: Database.Database): void {
       .prepare(
         "SELECT ia.* FROM instance_artists ia WHERE ia.instance_id IN (SELECT id FROM instances WHERE lifecycle = 'active')",
       )
-      .all() as Array<Record<string, unknown>>;
+      .all() as ArtistRow[];
 
     // Group by MBID first, then by normalized name
-    const artistByMbid = new Map<string, Array<Record<string, unknown>>>();
-    const artistByNorm = new Map<string, Array<Record<string, unknown>>>();
+    const artistByMbid = new Map<string, ArtistRow[]>();
+    const artistByNorm = new Map<string, ArtistRow[]>();
 
     for (const ia of instanceArtists) {
       const mbid = ia.musicbrainz_id as string | null;
@@ -51,6 +52,32 @@ export function mergeLibraries(db: Database.Database): void {
         const norm = normalizeName(ia.name as string);
         const group = artistByNorm.get(norm) ?? [];
         group.push(ia);
+        artistByNorm.set(norm, group);
+      }
+    }
+
+    // Distinct artists can share one MBID (#353). Demoted rows join the
+    // name-only groups, so they are absorbed by the artist that really has
+    // that name (with its own MBID or untagged), or get a name-derived ID.
+    // This pass must finish for ALL MBIDs before any artist is inserted:
+    // a demoted name can belong to the artist of another MBID.
+    const mbidArtists = new Map<string, SharedMbidGroup>();
+    for (const [mbid, rows] of artistByMbid) {
+      const shared = groupSharedMbid(rows);
+      mbidArtists.set(mbid, shared);
+      for (const ia of shared.demoted) {
+        const norm = normalizeName(ia.name);
+        const group = artistByNorm.get(norm) ?? [];
+        // Images are fetched by MBID, so a demoted row can carry the MBID
+        // owner's photo; the demoted artist must not show it (#353).
+        const imageUrl = ia.image_url;
+        group.push(
+          imageUrl !== null &&
+            imageUrl.startsWith("https://") &&
+            imageUrl === shared.imageRow.image_url
+            ? { ...ia, image_url: null }
+            : ia,
+        );
         artistByNorm.set(norm, group);
       }
     }
@@ -69,9 +96,7 @@ export function mergeLibraries(db: Database.Database): void {
     // Map from instance_artist id -> unified_artist id
     const instanceArtistToUnified = new Map<string, string>();
 
-    for (const [mbid, group] of artistByMbid) {
-      const representative = group[0];
-      const name = representative.name as string;
+    for (const [mbid, { primary: group, name, imageRow: representative }] of mbidArtists) {
       const nameNormalized = normalizeName(name);
       const id = generateArtistId(nameNormalized, mbid);
 
@@ -204,21 +229,57 @@ export function mergeLibraries(db: Database.Database): void {
     const rgByMbid = new Map<string, Array<Record<string, unknown>>>();
     const rgByKey = new Map<string, Array<Record<string, unknown>>>();
 
-    for (const ia of instanceAlbums) {
+    // Each album's own group: its release-group MBID, else artist + name.
+    const ownGroup = (ia: Record<string, unknown>): string => {
       const rgMbid = ia.release_group_mbid as string | null;
-      if (rgMbid) {
-        const group = rgByMbid.get(rgMbid) ?? [];
-        group.push(ia);
-        rgByMbid.set(rgMbid, group);
-      } else {
-        const unifiedArtistId = instanceArtistToUnified.get(ia.artist_id as string) ?? "unknown";
-        const normName = normalizeName(ia.name as string);
-        const key = `${unifiedArtistId}::${normName}`;
-        const group = rgByKey.get(key) ?? [];
-        group.push(ia);
-        rgByKey.set(key, group);
-      }
+      if (rgMbid) return `mbid:${rgMbid}`;
+      const unifiedArtistId = instanceArtistToUnified.get(ia.artist_id as string) ?? "unknown";
+      return `key:${unifiedArtistId}::${normalizeName(ia.name as string)}`;
+    };
+    // Memoized per album: ownGroup is needed twice (group tally + fill).
+    const ownGroups = new Map<string, string>();
+    for (const ia of instanceAlbums) {
+      ownGroups.set(ia.id as string, ownGroup(ia));
     }
+
+    // One release MBID is one release, so all its copies must share a group
+    // even when their artists or names differ (#353). A release-group MBID
+    // wins, then the group most copies are in, then lexical order.
+    const groupsByRelease = new Map<string, Map<string, number>>();
+    for (const ia of instanceAlbums) {
+      const mbid = ia.musicbrainz_id as string | null;
+      if (!mbid) continue;
+      const counts = groupsByRelease.get(mbid) ?? new Map<string, number>();
+      const own = ownGroups.get(ia.id as string)!;
+      counts.set(own, (counts.get(own) ?? 0) + 1);
+      groupsByRelease.set(mbid, counts);
+    }
+    const groupByRelease = new Map<string, string>();
+    for (const [mbid, counts] of groupsByRelease) {
+      const [winner] = [...counts].sort(([a, na], [b, nb]) => {
+        const byKind = Number(b.startsWith("mbid:")) - Number(a.startsWith("mbid:"));
+        return byKind || nb - na || (a < b ? -1 : 1);
+      })[0];
+      groupByRelease.set(mbid, winner);
+    }
+
+    // Albums that moved go last: the first row names the group and its artist.
+    const moved: Array<[string, Record<string, unknown>]> = [];
+    const addToGroup = (group: string, ia: Record<string, unknown>) => {
+      const [map, key] = group.startsWith("mbid:")
+        ? [rgByMbid, group.slice("mbid:".length)]
+        : [rgByKey, group.slice("key:".length)];
+      const rows = map.get(key) ?? [];
+      rows.push(ia);
+      map.set(key, rows);
+    };
+    for (const ia of instanceAlbums) {
+      const own = ownGroups.get(ia.id as string)!;
+      const group = groupByRelease.get(ia.musicbrainz_id as string) ?? own;
+      if (group === own) addToGroup(group, ia);
+      else moved.push([group, ia]);
+    }
+    for (const [group, ia] of moved) addToGroup(group, ia);
 
     // Map from instance_album id -> release_group_id
     const instanceAlbumToReleaseGroup = new Map<string, string>();

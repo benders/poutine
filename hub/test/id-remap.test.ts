@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import { createDatabase } from "../src/db/client.js";
 import { runMergePipeline } from "../src/library/merge-pipeline.js";
 import * as idGenerator from "../src/library/id-generator.js";
+import { normalizeName } from "../src/library/normalize.js";
 
 describe("id-remap", () => {
   let db: Database.Database;
@@ -20,6 +21,11 @@ describe("id-remap", () => {
     db.prepare(
       "INSERT INTO instances (id, name, url, adapter_type, encrypted_credentials, owner_id, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
     ).run(inst1, "Instance 1", "https://music1.example.com", "subsonic", "encrypted", ownerId, "online");
+    // A second instance: the #353 remap tests need a peer that can go away
+    // and return (deleted rows, or a disabled lifecycle).
+    db.prepare(
+      "INSERT INTO instances (id, name, url, adapter_type, encrypted_credentials, owner_id, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run("instance-2", "Instance 2", "https://music2.example.com", "subsonic", "encrypted", ownerId, "online");
   });
 
   afterEach(() => {
@@ -27,20 +33,20 @@ describe("id-remap", () => {
     vi.restoreAllMocks();
   });
 
-  function insertArtist(remoteId: string, name: string) {
-    const id = `${inst1}:${remoteId}`;
+  function insertArtist(remoteId: string, name: string, mbid?: string, albumCount = 1, instanceId = inst1) {
+    const id = `${instanceId}:${remoteId}`;
     db.prepare(
-      "INSERT INTO instance_artists (id, instance_id, remote_id, name, album_count) VALUES (?, ?, ?, ?, ?)",
-    ).run(id, inst1, remoteId, name, 1);
+      "INSERT INTO instance_artists (id, instance_id, remote_id, name, musicbrainz_id, album_count) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(id, instanceId, remoteId, name, mbid ?? null, albumCount);
     return id;
   }
 
-  function insertAlbum(remoteId: string, name: string, artistId: string, artistName: string, trackCount = 1) {
-    const id = `${inst1}:${remoteId}`;
+  function insertAlbum(remoteId: string, name: string, artistId: string, artistName: string, trackCount = 1, instanceId = inst1) {
+    const id = `${instanceId}:${remoteId}`;
     db.prepare(
       `INSERT INTO instance_albums (id, instance_id, remote_id, name, artist_id, artist_name, track_count)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, inst1, remoteId, name, artistId, artistName, trackCount);
+    ).run(id, instanceId, remoteId, name, artistId, artistName, trackCount);
     return id;
   }
 
@@ -346,5 +352,318 @@ describe("id-remap", () => {
       .get("pl1") as { unified_track_id: string } | undefined;
     expect(row).toBeDefined();
     expect(row!.unified_track_id).toBe(after.track!.id);
+  });
+
+  describe("artist split (#353)", () => {
+    it("keeps artist stars on the primary when the split-off branch has more instance rows", () => {
+      // The state before the split is the OLD data: all three rows merged
+      // into one artist. a1 carries 5 of the 7 albums, so the "Coldcut"
+      // norm stays primary after the rename — the star must not move to the
+      // branch with more instance rows (a2, a3: 2 rows vs 1).
+      insertArtist("a1", "Coldcut", "m1", 5);
+      insertArtist("a2", "Coldcut", "m1", 1);
+      insertArtist("a3", "Coldcut", "m1", 1);
+      runMergePipeline(db);
+
+      const artists = db
+        .prepare("SELECT id, name FROM unified_artists")
+        .all() as Array<{ id: string; name: string }>;
+      expect(artists).toHaveLength(1);
+      expect(artists[0].name).toBe("Coldcut");
+      const oldId = artists[0].id;
+      starTarget("artist", oldId);
+
+      // Rename the two 1-album rows to the collaboration name.
+      db.prepare("UPDATE instance_artists SET name = ? WHERE id IN (?, ?)").run(
+        "Coldcut & DJ Food",
+        `${inst1}:a2`,
+        `${inst1}:a3`,
+      );
+
+      const report = runMergePipeline(db);
+
+      expect(report.orphans.total).toBe(0);
+      expect(report.remap.artists.splitsLogged).toBe(1);
+
+      // The star stays on the branch that still reproduces the old id,
+      // however few instance rows that branch has.
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).toBe(oldId);
+
+      const named = db
+        .prepare("SELECT name FROM unified_artists WHERE id = ?")
+        .get(oldId) as { name: string };
+      expect(named.name).toBe("Coldcut");
+    });
+
+    it("moves a star from a credit-only artist to the sourced artist with that name", () => {
+      insertArtist("a1", "Various Artists");
+      const album = insertAlbum("al1", "Wipeout", `${inst1}:a1`, "Various Artists", 1);
+      insertTrack("t1", album, "We Have Explosive", "Coldcut");
+      runMergePipeline(db);
+
+      // "Coldcut" exists only as a track credit: no instance row, no
+      // unified_artist_sources row — the identity snapshot's artists map
+      // cannot see it.
+      const creditOnly = db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string };
+      starTarget("artist", creditOnly.id);
+
+      // The name becomes a real artist with its own MBID.
+      insertArtist("a2", "Coldcut", "m1");
+      const album2 = insertAlbum("al2", "Cold Cut", `${inst1}:a2`, "Coldcut", 1);
+      insertTrack("t2", album2, "Heat", "Coldcut");
+
+      const report = runMergePipeline(db);
+
+      expect(report.orphans.total).toBe(0);
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).toBe(idGenerator.generateArtistId("coldcut", "m1"));
+    });
+
+    it("leaves a star on a credit-only artist that still exists", () => {
+      insertArtist("a1", "Various Artists");
+      const album = insertAlbum("al1", "Wipeout", `${inst1}:a1`, "Various Artists", 1);
+      insertTrack("t1", album, "We Have Explosive", "Coldcut");
+      runMergePipeline(db);
+
+      const creditOnly = db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string };
+      starTarget("artist", creditOnly.id);
+
+      // Re-merge with no changes: the credit-only artist is rebuilt under
+      // the same deterministic id — the star must not move.
+      const report = runMergePipeline(db);
+
+      expect(report.orphans.total).toBe(0);
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).toBe(creditOnly.id);
+    });
+
+    it("a peer that goes away and returns", () => {
+      // The peer's two norms under m1 split: "Coldcut" (5 albums) keeps the
+      // MBID id, both "Collab" rows demote to a name-derived id.
+      insertArtist("i1-collab", "Collab", "m1", 2);
+      insertArtist("p-coldcut", "Coldcut", "m1", 5, "instance-2");
+      insertArtist("p-collab", "Collab", "m1", 1, "instance-2");
+      runMergePipeline(db);
+
+      const coldcutId = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string }).id;
+      const collabId = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Collab'")
+        .get() as { id: string }).id;
+      starTarget("artist", coldcutId);
+      starTarget("artist", collabId);
+
+      // The peer goes away: "Collab" takes over the MBID id (its only row
+      // left), and the Coldcut star parks on the hidden name-derived id
+      // instead of joining "Collab".
+      db.prepare("DELETE FROM instance_artists WHERE instance_id = ?").run("instance-2");
+      runMergePipeline(db);
+
+      const parked = idGenerator.generateArtistId("coldcut", null);
+      let targets = new Set(
+        (db
+          .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+          .all() as Array<{ target_id: string }>).map((s) => s.target_id),
+      );
+      expect(targets.size).toBe(2);
+      expect(targets.has(parked)).toBe(true);
+      expect(parked).not.toBe(collabId);
+
+      // The peer returns: both stars land on the artist that has the name.
+      insertArtist("p-coldcut", "Coldcut", "m1", 5, "instance-2");
+      insertArtist("p-collab", "Collab", "m1", 1, "instance-2");
+      runMergePipeline(db);
+
+      const coldcutNow = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string }).id;
+      const collabNow = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Collab'")
+        .get() as { id: string }).id;
+      targets = new Set(
+        (db
+          .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+          .all() as Array<{ target_id: string }>).map((s) => s.target_id),
+      );
+      expect(targets.size).toBe(2);
+      expect(targets.has(coldcutNow)).toBe(true);
+      expect(targets.has(collabNow)).toBe(true);
+    });
+
+    it("the same through a disabled instance", () => {
+      // Same scenario as above, but the peer's instance is switched off and
+      // on instead of its rows being deleted and re-inserted.
+      insertArtist("i1-collab", "Collab", "m1", 2);
+      insertArtist("p-coldcut", "Coldcut", "m1", 5, "instance-2");
+      insertArtist("p-collab", "Collab", "m1", 1, "instance-2");
+      runMergePipeline(db);
+
+      const coldcutId = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string }).id;
+      const collabId = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Collab'")
+        .get() as { id: string }).id;
+      starTarget("artist", coldcutId);
+      starTarget("artist", collabId);
+
+      db.prepare("UPDATE instances SET lifecycle = 'disabled' WHERE id = ?").run("instance-2");
+      runMergePipeline(db);
+
+      const parked = idGenerator.generateArtistId("coldcut", null);
+      let targets = new Set(
+        (db
+          .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+          .all() as Array<{ target_id: string }>).map((s) => s.target_id),
+      );
+      expect(targets.size).toBe(2);
+      expect(targets.has(parked)).toBe(true);
+      expect(parked).not.toBe(collabId);
+
+      db.prepare("UPDATE instances SET lifecycle = 'active' WHERE id = ?").run("instance-2");
+      runMergePipeline(db);
+
+      const coldcutNow = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string }).id;
+      const collabNow = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Collab'")
+        .get() as { id: string }).id;
+      targets = new Set(
+        (db
+          .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+          .all() as Array<{ target_id: string }>).map((s) => s.target_id),
+      );
+      expect(targets.size).toBe(2);
+      expect(targets.has(coldcutNow)).toBe(true);
+      expect(targets.has(collabNow)).toBe(true);
+    });
+
+    it("follows the name when another name takes over the ID", () => {
+      insertArtist("a1", "Coldcut", "m1", 3);
+      insertArtist("a2", "Coldcut & DJ Food", "m1", 2);
+      insertArtist("p1", "Cold Cut", "m1", 1, "instance-2");
+      runMergePipeline(db);
+
+      const coldcutId = (db
+        .prepare("SELECT id FROM unified_artists WHERE name = 'Coldcut'")
+        .get() as { id: string }).id;
+      starTarget("artist", coldcutId);
+
+      // The collaboration outgrows "Coldcut": the MBID-derived id passes to
+      // "Coldcut & DJ Food". The star must follow the NAME, not the id.
+      db.prepare("UPDATE instance_artists SET album_count = 4 WHERE id = ?").run(`${inst1}:a2`);
+      runMergePipeline(db);
+
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).not.toBe(coldcutId);
+      const starName = (db
+        .prepare("SELECT name FROM unified_artists WHERE id = ?")
+        .get(star.target_id) as { name: string }).name;
+      expect(starName).toBe("Coldcut");
+    });
+
+    it("two artists with one name", () => {
+      insertArtist("a1", "Nirvana", "m1");
+      insertArtist("p1", "Nirvana", "m2", 1, "instance-2");
+      runMergePipeline(db);
+
+      const m2Id = (db
+        .prepare("SELECT id FROM unified_artists WHERE musicbrainz_id = 'm2'")
+        .get() as { id: string }).id;
+      starTarget("artist", m2Id);
+
+      db.prepare("DELETE FROM instance_artists WHERE instance_id = ?").run("instance-2");
+      runMergePipeline(db);
+
+      insertArtist("p1", "Nirvana", "m2", 1, "instance-2");
+      runMergePipeline(db);
+
+      // The m2 artist is rebuilt under the same deterministic id — the star
+      // never moved.
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).toBe(m2Id);
+      const mbid = (db
+        .prepare("SELECT musicbrainz_id FROM unified_artists WHERE id = ?")
+        .get(star.target_id) as { musicbrainz_id: string | null }).musicbrainz_id;
+      expect(mbid).toBe("m2");
+    });
+
+    it("a retag keeps the star", () => {
+      insertArtist("a1", "Verdi", "m1");
+      runMergePipeline(db);
+
+      const m1Id = (db
+        .prepare("SELECT id FROM unified_artists WHERE musicbrainz_id = 'm1'")
+        .get() as { id: string }).id;
+      starTarget("artist", m1Id);
+
+      // Retag: the row is replaced by one with another remote id, now named
+      // "Giuseppe Verdi" under the same MBID. instance-1 is still present,
+      // so the star stays on the m1 id — it simply means a different name.
+      db.prepare("DELETE FROM instance_artists WHERE id = ?").run(`${inst1}:a1`);
+      insertArtist("a2", "Giuseppe Verdi", "m1");
+      runMergePipeline(db);
+
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).toBe(m1Id);
+      const named = (db
+        .prepare("SELECT name FROM unified_artists WHERE id = ?")
+        .get(star.target_id) as { name: string }).name;
+      expect(named).toBe("Giuseppe Verdi");
+    });
+
+    it("upgrade from data merged before the split", () => {
+      insertArtist("a1", "Coldcut & DJ Food vs. DJ Krush", "m1", 1);
+      insertArtist("a2", "Coldcut", "m1", 1);
+      runMergePipeline(db);
+
+      // Rebuild by SQL what the OLD code wrote: one unified artist named
+      // after the first row, both source rows on it, the other artist gone.
+      const oldId = idGenerator.generateArtistId("x", "m1");
+      db.exec("DELETE FROM unified_artist_sources");
+      db.exec("DELETE FROM unified_artists");
+      db.prepare(
+        "INSERT INTO unified_artists (id, name, name_normalized, musicbrainz_id) VALUES (?, ?, ?, ?)",
+      ).run(oldId, "Coldcut & DJ Food vs. DJ Krush", normalizeName("Coldcut & DJ Food vs. DJ Krush"), "m1");
+      db.prepare(
+        "INSERT INTO unified_artist_sources (unified_artist_id, instance_artist_id, instance_id) VALUES (?, ?, ?)",
+      ).run(oldId, `${inst1}:a1`, inst1);
+      db.prepare(
+        "INSERT INTO unified_artist_sources (unified_artist_id, instance_artist_id, instance_id) VALUES (?, ?, ?)",
+      ).run(oldId, `${inst1}:a2`, inst1);
+
+      starTarget("artist", oldId);
+      runMergePipeline(db);
+
+      // The split now ranks "Coldcut" primary — but the old id is still the
+      // id of an artist these rows name, so the star stays put.
+      const star = db
+        .prepare("SELECT target_id FROM user_stars WHERE kind = 'artist'")
+        .get() as { target_id: string };
+      expect(star.target_id).toBe(oldId);
+      const named = (db
+        .prepare("SELECT name FROM unified_artists WHERE id = ?")
+        .get(oldId) as { name: string }).name;
+      expect(named).toBe("Coldcut");
+    });
   });
 });

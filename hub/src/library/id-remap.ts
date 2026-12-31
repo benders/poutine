@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import { normalizeName } from "./normalize.js";
+import { generateArtistId } from "./id-generator.js";
 
 /**
  * Snapshot of the stable per-instance identities that survive a re-merge,
@@ -15,8 +17,22 @@ export interface IdentitySnapshot {
   tracks: Map<string, string>;
   /** instance_albums.id -> unified_release_groups.id (via unified_release_sources + unified_releases) */
   albums: Map<string, string>;
-  /** instance_artists.id -> unified_artists.id (via unified_artist_sources) */
-  artists: Map<string, string>;
+  artists: ArtistIdentity;
+}
+
+/**
+ * Per-instance artist identities, richer than a plain id->id map: an
+ * MBID-derived unified id can pass from one artist name to another when a
+ * shared MBID is split differently (#353), so "the old id survives" alone
+ * no longer says the old id still means the same artist. Each row carries
+ * the instance artist's own normalized name, and every unified artist —
+ * including credit-only ones — carries its current name.
+ */
+export interface ArtistIdentity {
+  /** instance_artists.id -> the unified artist it resolves to and its own normalized name */
+  rows: Map<string, { artistId: string; norm: string }>;
+  /** unified_artists.id -> name_normalized, for every artist, including those that exist only as a track credit */
+  norms: Map<string, string>;
 }
 
 export function snapshotIdentity(db: Database.Database): IdentitySnapshot {
@@ -38,14 +54,29 @@ export function snapshotIdentity(db: Database.Database): IdentitySnapshot {
     albums.set(row.instance_album_id, row.release_group_id);
   }
 
-  const artists = new Map<string, string>();
+  const rows = new Map<string, { artistId: string; norm: string }>();
   for (const row of db
-    .prepare("SELECT instance_artist_id, unified_artist_id FROM unified_artist_sources")
-    .all() as Array<{ instance_artist_id: string; unified_artist_id: string }>) {
-    artists.set(row.instance_artist_id, row.unified_artist_id);
+    .prepare(
+      `SELECT uas.instance_artist_id AS instance_artist_id, uas.unified_artist_id AS unified_artist_id,
+        ia.name AS name
+       FROM unified_artist_sources uas
+       JOIN instance_artists ia ON ia.id = uas.instance_artist_id`,
+    )
+    .all() as Array<{ instance_artist_id: string; unified_artist_id: string; name: string }>) {
+    rows.set(row.instance_artist_id, {
+      artistId: row.unified_artist_id,
+      norm: normalizeName(row.name),
+    });
   }
 
-  return { tracks, albums, artists };
+  const norms = new Map<string, string>();
+  for (const row of db
+    .prepare("SELECT id, name_normalized FROM unified_artists")
+    .all() as Array<{ id: string; name_normalized: string }>) {
+    norms.set(row.id, row.name_normalized);
+  }
+
+  return { tracks, albums, artists: { rows, norms } };
 }
 
 /** Per-entity-class remap outcome. */
@@ -74,9 +105,11 @@ export interface RemapReport {
  * old_id -> new_id pairs for one entity class, derived by diffing the same
  * per-instance identity key across two snapshots. When one old id fans out
  * to multiple new ids (a merge decision split what used to be one unified
- * row), the new id backed by the most instance rows wins — ties broken by
- * lexicographically smallest new id for determinism — and the rest are
- * logged as splits rather than remapped.
+ * row), user data stays on the branch that still reproduces the old id,
+ * however few instance rows that branch has (#353); otherwise the new id
+ * backed by the most instance rows wins — ties broken by lexicographically
+ * smallest new id for determinism — and the rest are logged as splits
+ * rather than remapped.
  */
 function computeChangedPairs(
   before: Map<string, string>,
@@ -107,18 +140,82 @@ function computeChangedPairs(
       if (onlyNewId !== oldId) pairs.push({ oldId, newId: onlyNewId });
       continue;
     }
-    // Fan-out: the old id split across multiple new ids. Majority instance
-    // count wins; ties broken lexicographically for determinism. If the
-    // winner happens to be the old id itself (unchanged), no remap is
-    // needed — the old id is still a live unified id — but the other
-    // branch(es) still count as logged splits.
+    // Fan-out: the old id split across multiple new ids. When the old id
+    // survives on one branch, user data stays there, however few instance
+    // rows that branch has (#353); otherwise the majority instance count
+    // wins, ties broken lexicographically for determinism.
+    if (counts.has(oldId)) {
+      splits += counts.size - 1;
+      continue;
+    }
     const ranked = [...counts.entries()].sort((a, b) => {
       if (b[1] !== a[1]) return b[1] - a[1];
       return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
     });
     splits += ranked.length - 1;
     const [winnerId] = ranked[0];
-    if (winnerId !== oldId) pairs.push({ oldId, newId: winnerId });
+    pairs.push({ oldId, newId: winnerId });
+  }
+  return { pairs, splits };
+}
+
+/**
+ * Like computeChangedPairs, for artists. An MBID-derived id can pass from one
+ * name to another when a shared MBID is split differently (#353), so an id
+ * that is still in use may no longer mean the same artist.
+ */
+function computeChangedArtists(
+  before: ArtistIdentity,
+  after: ArtistIdentity,
+): { pairs: Array<{ oldId: string; newId: string }>; splits: number } {
+  // Every old artist, also those whose rows are already gone: a wiped peer's
+  // rows cascade away before the snapshot is taken.
+  const rowsByOldId = new Map<string, string[]>();
+  for (const id of before.norms.keys()) rowsByOldId.set(id, []);
+  for (const [rowId, row] of before.rows) rowsByOldId.get(row.artistId)?.push(rowId);
+
+  // Ids now named by an artist that already existed under another id. A
+  // retagged artist is not one of these: its row is new.
+  const takenOver = new Set<string>();
+  for (const [rowId, row] of after.rows) {
+    const old = before.rows.get(rowId);
+    if (old && old.artistId !== row.artistId && row.norm === after.norms.get(row.artistId)) {
+      takenOver.add(row.artistId);
+    }
+  }
+
+  const pairs: Array<{ oldId: string; newId: string }> = [];
+  let splits = 0;
+  for (const [oldId, rows] of rowsByOldId) {
+    const oldNorm = before.norms.get(oldId)!;
+    const branches = new Map<string, { count: number; named: boolean }>();
+    for (const rowId of rows) {
+      const now = after.rows.get(rowId);
+      if (!now) continue;
+      const branch = branches.get(now.artistId) ?? { count: 0, named: false };
+      branch.count++;
+      branch.named ||= now.norm === after.norms.get(now.artistId);
+      branches.set(now.artistId, branch);
+    }
+
+    if (branches.size === 0) {
+      // Every source is gone and another artist took over the id: park user
+      // data on the name-derived id. It is hidden until the name is back (a
+      // peer that was away), instead of joining the wrong artist.
+      if (takenOver.has(oldId) && after.norms.get(oldId) !== oldNorm) {
+        pairs.push({ oldId, newId: generateArtistId(oldNorm, null) });
+      }
+      continue;
+    }
+    splits += branches.size - 1;
+
+    // Still the id of an artist these rows name: user data stays.
+    if (branches.get(oldId)?.named) continue;
+    const ranked = [...branches].sort(([a, x], [b, y]) => y.count - x.count || (a < b ? -1 : 1));
+    const sameName = ranked.find(([id]) => after.norms.get(id) === oldNorm);
+    if (!sameName && branches.has(oldId)) continue;
+    const [newId] = sameName ?? ranked[0];
+    if (newId !== oldId) pairs.push({ oldId, newId });
   }
   return { pairs, splits };
 }
@@ -134,7 +231,33 @@ export function applyRemap(db: Database.Database, before: IdentitySnapshot): Rem
 
   const trackDelta = computeChangedPairs(before.tracks, after.tracks);
   const albumDelta = computeChangedPairs(before.albums, after.albums);
-  const artistDelta = computeChangedPairs(before.artists, after.artists);
+  const artistDelta = computeChangedArtists(before.artists, after.artists);
+
+  // A name-derived id is an alias for "the artist of that name". A star on one
+  // that is not in use (a track credit that became a sourced artist, or data
+  // parked above) goes to the artist that has the name now (#353).
+  const starredArtistIds = db
+    .prepare("SELECT DISTINCT target_id FROM user_stars WHERE kind = 'artist'")
+    .all() as Array<{ target_id: string }>;
+  const pairOldIds = new Set(artistDelta.pairs.map((p) => p.oldId));
+  const stranded = starredArtistIds
+    .map((r) => r.target_id)
+    .filter((id) => !after.artists.norms.has(id) && !pairOldIds.has(id));
+  if (stranded.length > 0) {
+    // alias -> artist id, ascending id order, first one wins per alias.
+    const byName = new Map<string, string>();
+    const byId = [...after.artists.norms.entries()].sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    for (const [id, norm] of byId) {
+      const alias = generateArtistId(norm, null);
+      if (!byName.has(alias)) byName.set(alias, id);
+    }
+    for (const target of stranded) {
+      const newId = byName.get(target);
+      if (newId) artistDelta.pairs.push({ oldId: target, newId });
+    }
+  }
 
   db.exec(`
     CREATE TEMP TABLE IF NOT EXISTS id_remap_pairs (
