@@ -154,7 +154,7 @@ Contract: [federation-api.md](federation-api.md). Share IDs resolve locally agai
 
 ## Data model
 
-Catalog tables come in pairs: `instance_*` (raw per-instance) and `unified_*` (deduped by MBID, then normalized name).
+Catalog tables come in pairs: `instance_*` (raw per-instance) and `unified_*` (deduped by MBID, then normalized name; several artist names under one MBID in one instance stay separate, #353).
 
 ```
 instance_artists  ─┐
